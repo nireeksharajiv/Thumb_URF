@@ -5,7 +5,8 @@ import 'dart:convert';
 import 'ble_protocol.dart';
 import 'ble_device_manager.dart';
 
-export 'ble_device_manager.dart' show BleConnectionState;
+export 'ble_device_manager.dart'
+    show BleBluetoothOffException, BleConnectionState, BleScanTimeoutException;
 
 /// High-level service that connects to the ESP32 and streams text data.
 class BleSensorService {
@@ -15,7 +16,8 @@ class BleSensorService {
     _deviceManager.stateStream.listen((state) {
       if (state == BleConnectionState.connected) {
         _discoverAndSubscribe();
-      } else if (state == BleConnectionState.disconnected) {
+      } else if (state == BleConnectionState.disconnected ||
+          state == BleConnectionState.disconnecting) {
         _cleanupSubscription();
       }
       _stateController.add(state);
@@ -68,9 +70,16 @@ class BleSensorService {
     }
   }
 
+  bool _subscribing = false;
+
   Future<void> _discoverAndSubscribe() async {
     final device = _deviceManager.connectedDevice;
-    if (device == null) return;
+    if (device == null || _subscribing) return;
+    _subscribing = true;
+    // Never hold two characteristic subscriptions: repeated "connected"
+    // events would otherwise deliver every notification twice.
+    await _charSubscription?.cancel();
+    _charSubscription = null;
 
     try {
       final services = await device.discoverServices();
@@ -88,6 +97,8 @@ class BleSensorService {
     } catch (e) {
       // Failed to discover or subscribe
       await disconnect();
+    } finally {
+      _subscribing = false;
     }
   }
 

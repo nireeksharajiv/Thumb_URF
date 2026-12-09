@@ -83,8 +83,8 @@ void main() {
     testWidgets('TEST 1: Connect BLE device -> shared state = connected', (tester) async {
       await tester.pumpWidget(buildPage(DevicePage(bleService: fakeBleService)));
       
-      // Initially disconnected
-      expect(find.text('No device connected'), findsOneWidget);
+      // Initially disconnected (shared status wording, same as Home)
+      expect(find.text('Not connected'), findsOneWidget);
       expect(fakeBleService.state, BleConnectionState.disconnected);
       
       // Trigger connect (simulating successful permission & connect)
@@ -110,8 +110,13 @@ void main() {
       await tester.pumpWidget(buildPage(LiveMonitoringPage(bleService: fakeBleService)));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      
-      expect(find.text('CONNECTED'), findsOneWidget);
+
+      expect(find.text('GLOVE CONNECTED'), findsOneWidget);
+      // A connected glove must never be presented as the source of the
+      // displayed readings while the monitor is fed by simulated data.
+      expect(find.byKey(const Key('monitor_connection_only_note')), findsOneWidget);
+      expect(find.text('SIMULATED DATA'), findsOneWidget);
+      expect(find.text('LIVE GLOVE DATA'), findsNothing);
     });
 
     testWidgets('TEST 4: Connect page observes connected state', (tester) async {
@@ -137,7 +142,7 @@ void main() {
       
       await tester.pumpWidget(buildPage(LiveMonitoringPage(bleService: fakeBleService)));
       await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('CONNECTED'), findsOneWidget);
+      expect(find.text('GLOVE CONNECTED'), findsOneWidget);
       
       await tester.pumpWidget(buildPage(DevicePage(bleService: fakeBleService)));
       await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
@@ -160,7 +165,7 @@ void main() {
       
       await tester.pumpWidget(buildPage(LiveMonitoringPage(bleService: fakeBleService)));
       await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('NOT CONNECTED'), findsOneWidget);
+      expect(find.text('GLOVE NOT CONNECTED'), findsOneWidget);
     });
 
     testWidgets('TEST 7: Unexpected BLE disconnect -> all pages update to disconnected', (tester) async {
@@ -203,25 +208,32 @@ void main() {
 
     testWidgets('TEST 10: BLE data notifications continue after navigating between pages', (tester) async {
       fakeBleService.emitState(BleConnectionState.connected);
-      
+      final received = <String>[];
+      final sub = fakeBleService.incomingData.listen(received.add);
+
       await tester.pumpWidget(buildPage(DevicePage(bleService: fakeBleService)));
       await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
-      
+
       fakeBleService.emitData("TestData123");
       await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
-      
-      expect(find.textContaining('TestData123'), findsOneWidget);
-      
+
+      expect(received, contains('TestData123'));
+      // Raw debug payloads are no longer rendered on the Device page.
+      expect(find.textContaining('TestData123'), findsNothing);
+      expect(find.textContaining('Test Data'), findsNothing);
+
       await tester.pumpWidget(buildPage(HomePage(bleService: fakeBleService)));
       await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
-      
+
       await tester.pumpWidget(buildPage(DevicePage(bleService: fakeBleService)));
       await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
-      
+
       fakeBleService.emitData("NewData456");
       await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
-      
-      expect(find.textContaining('NewData456'), findsOneWidget);
+
+      expect(received, contains('NewData456'));
+      expect(fakeBleService.disposeCallCount, 0);
+      unawaited(sub.cancel());
     });
   });
 }

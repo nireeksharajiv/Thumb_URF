@@ -74,7 +74,9 @@ class AnalyticsService {
         endTime ??
         (readings.isNotEmpty ? readings.last.timestamp : effectiveStart);
 
-    final rawDuration = session?.duration ??
+    // Active monitoring time: pauses are excluded so they do not dilute the
+    // movement rate (legacy sessions without pause records use wall time).
+    final rawDuration = session?.activeDuration ??
         duration ??
         effectiveEnd.difference(effectiveStart);
 
@@ -115,24 +117,18 @@ class AnalyticsService {
           sampleCount: 0,
           movementCount: effectiveMovements,
           movementsPerMinute: movementsPerMinute,
+          // Live-measured session summaries are kept. Minimums, excursions
+          // and peak angular velocity / motion need samples, so they are
+          // unavailable (null) rather than estimated from averages.
           averageIpAngle: session.averageIpAngle,
-          minimumIpAngle: session.averageIpAngle,
           maximumIpAngle: session.maximumIpAngle,
-          ipAngleExcursion: session.maximumIpAngle - session.averageIpAngle >= 0
-              ? session.maximumIpAngle - session.averageIpAngle
-              : 0.0,
           averageMcpAngle: session.averageMcpAngle,
-          minimumMcpAngle: session.averageMcpAngle,
           maximumMcpAngle: session.maximumMcpAngle,
-          mcpAngleExcursion: session.maximumMcpAngle - session.averageMcpAngle >= 0
-              ? session.maximumMcpAngle - session.averageMcpAngle
-              : 0.0,
           averageForce: session.averageForce,
           peakForce: session.peakForce,
           averageAngularVelocity: session.averageAngularVelocity,
-          peakAngularVelocity: session.averageAngularVelocity,
           averageMotionMagnitude: session.averageMotionMagnitude,
-          peakMotionMagnitude: session.averageMotionMagnitude,
+          pausedDuration: session.totalPausedDuration,
         );
       }
 
@@ -220,6 +216,7 @@ class AnalyticsService {
       peakAngularVelocity: peakAngVel,
       averageMotionMagnitude: averageMotionMag,
       peakMotionMagnitude: peakMotionMag,
+      pausedDuration: session?.totalPausedDuration ?? Duration.zero,
     );
   }
 }

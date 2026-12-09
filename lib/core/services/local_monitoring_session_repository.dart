@@ -140,7 +140,7 @@ class LocalMonitoringSessionRepository extends ChangeNotifier
   }
 
   /// Atomically commits current state to disk using a temporary file.
-  Future<void> _persistToDisk() async {
+  Future<void> _persistToDisk({bool throwOnError = false}) async {
     if (_customStorageFile == null && _resolvedFile == null && _isInitialized) {
       return;
     }
@@ -164,6 +164,7 @@ class LocalMonitoringSessionRepository extends ChangeNotifier
       await tempFile.rename(file.path);
     } catch (e) {
       debugPrint('LocalMonitoringSessionRepository: Failed to persist to disk: $e');
+      if (throwOnError) rethrow;
     }
   }
 
@@ -178,6 +179,31 @@ class LocalMonitoringSessionRepository extends ChangeNotifier
     }
     notifyListeners();
     unawaited(_persistToDisk());
+  }
+
+  /// Clears all stored sessions and readings and waits for the change to
+  /// reach disk.
+  ///
+  /// Returns the ids of the removed sessions. If the disk write fails the
+  /// in-memory data is restored (so it matches what is still on disk) and
+  /// the error is rethrown.
+  Future<List<String>> clearAll() async {
+    if (!_isInitialized) await init();
+    final previousSessions = List<MonitoringSession>.of(_sessions);
+    final previousReadings =
+        Map<String, List<SensorReading>>.of(_readingsBySession);
+    _sessions.clear();
+    _readingsBySession.clear();
+    notifyListeners();
+    try {
+      await _persistToDisk(throwOnError: true);
+    } catch (_) {
+      _sessions.addAll(previousSessions);
+      _readingsBySession.addAll(previousReadings);
+      notifyListeners();
+      rethrow;
+    }
+    return [for (final s in previousSessions) s.id];
   }
 
   /// Clears all stored sessions and sensor readings, updating disk storage.

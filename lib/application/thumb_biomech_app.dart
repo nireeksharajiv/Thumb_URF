@@ -54,9 +54,12 @@ class _ThumbBiomechAppState extends State<ThumbBiomechApp> {
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
       themeMode: _settingsService.settings.themeMode,
+      // The same SettingsService drives the theme here and is shared with the
+      // navigation shell, so Settings changes apply app-wide and persist.
       home: AuthGate(
         authRepository: widget.authRepository,
         initialDemoMode: widget.initialDemoMode,
+        settingsService: _settingsService,
       ),
     ),
   );

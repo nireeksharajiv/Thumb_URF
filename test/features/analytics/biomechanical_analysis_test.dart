@@ -212,6 +212,9 @@ void main() {
       final result = BiomechanicalAnalysisService.analyze(
         sessionId: 'joint-test',
         readings: readings,
+        // Fixture uses sparse (1 s+) spacing to keep the arithmetic readable, so it
+        // explicitly allows longer integration intervals (Milestone 5.0 default: 500 ms).
+        config: const BiomechanicalAnalysisConfig(maxReadingGap: Duration(seconds: 5)),
       );
 
       expect(result.ipAngleExcursion, 35.0);
@@ -250,7 +253,12 @@ void main() {
       final result = BiomechanicalAnalysisService.analyze(
         sessionId: 'force-test',
         readings: readings,
-        config: const BiomechanicalAnalysisConfig(forceThreshold: 2.0),
+        // Fixture uses sparse (1 s+) spacing to keep the arithmetic readable, so it
+        // explicitly allows longer integration intervals (Milestone 5.0 default: 500 ms).
+        config: const BiomechanicalAnalysisConfig(
+          forceThreshold: 2.0,
+          maxReadingGap: Duration(seconds: 5),
+        ),
       );
 
       expect(result.averageForce, 3.0);
@@ -276,6 +284,9 @@ void main() {
       final result = BiomechanicalAnalysisService.analyze(
         sessionId: 'irregular-dt',
         readings: readings,
+        // Fixture uses sparse (1 s+) spacing to keep the arithmetic readable, so it
+        // explicitly allows longer integration intervals (Milestone 5.0 default: 500 ms).
+        config: const BiomechanicalAnalysisConfig(maxReadingGap: Duration(seconds: 5)),
       );
 
       expect(result.cumulativeForceExposure, closeTo(10.5, 1e-5));
@@ -298,6 +309,9 @@ void main() {
       final result = BiomechanicalAnalysisService.analyze(
         sessionId: 'negative-dt',
         readings: readings,
+        // Fixture uses sparse (1 s+) spacing to keep the arithmetic readable, so it
+        // explicitly allows longer integration intervals (Milestone 5.0 default: 500 ms).
+        config: const BiomechanicalAnalysisConfig(maxReadingGap: Duration(seconds: 5)),
       );
 
       expect(result.cumulativeForceExposure, isPositive);
@@ -331,7 +345,12 @@ void main() {
       final result = BiomechanicalAnalysisService.analyze(
         sessionId: 'motion-test',
         readings: readings,
-        config: const BiomechanicalAnalysisConfig(angularVelocityThreshold: 30.0),
+        // Fixture uses sparse (1 s+) spacing to keep the arithmetic readable, so it
+        // explicitly allows longer integration intervals (Milestone 5.0 default: 500 ms).
+        config: const BiomechanicalAnalysisConfig(
+          angularVelocityThreshold: 30.0,
+          maxReadingGap: Duration(seconds: 5),
+        ),
       );
 
       expect(result.peakAngularVelocity, 50.0);
@@ -354,29 +373,24 @@ void main() {
       // Average movement duration = 3000 / 2 = 1500ms.
       // Session duration = 10,000ms -> Percentage moving = (3000 / 10000) * 100 = 30.0%.
       // Average rest interval = 3000ms.
-      final readings = [
-        // Baseline rest (0s)
-        readingAt(t0, ip: 10.0, mcp: 10.0, av: 0.0, mm: 0.0),
-        // Event 1 start (1.0s) -> flex delta = 5.0, mm = 0.3 (active)
-        readingAt(t0.add(const Duration(seconds: 1)), ip: 15.0, mcp: 10.0, av: 5.0, mm: 0.3),
-        // Event 1 continue (1.5s) -> active
-        readingAt(t0.add(const Duration(milliseconds: 1500)), ip: 20.0, mcp: 10.0, av: 5.0, mm: 0.3),
-        // Event 1 end (2.0s) -> active
-        readingAt(t0.add(const Duration(seconds: 2)), ip: 25.0, mcp: 10.0, av: 5.0, mm: 0.3),
-        // Rest period (2.5s, 3.0s, 4.0s) -> debounce closes event at 2.0s
-        readingAt(t0.add(const Duration(milliseconds: 2500)), ip: 25.0, mcp: 10.0, av: 0.0, mm: 0.0),
-        readingAt(t0.add(const Duration(seconds: 3)), ip: 25.0, mcp: 10.0, av: 0.0, mm: 0.0),
-        readingAt(t0.add(const Duration(seconds: 4)), ip: 25.0, mcp: 10.0, av: 0.0, mm: 0.0),
-        // Event 2 start (5.0s) -> flex delta = 10.0, mm = 0.4 (active)
-        readingAt(t0.add(const Duration(seconds: 5)), ip: 35.0, mcp: 10.0, av: 10.0, mm: 0.4),
-        // Event 2 continue (6.0s) -> active
-        readingAt(t0.add(const Duration(seconds: 6)), ip: 45.0, mcp: 10.0, av: 10.0, mm: 0.4),
-        // Event 2 end (7.0s) -> active
-        readingAt(t0.add(const Duration(seconds: 7)), ip: 55.0, mcp: 10.0, av: 10.0, mm: 0.4),
-        // Rest until 10s
-        readingAt(t0.add(const Duration(milliseconds: 7500)), ip: 55.0, mcp: 10.0, av: 0.0, mm: 0.0),
-        readingAt(t0.add(const Duration(seconds: 10)), ip: 55.0, mcp: 10.0, av: 0.0, mm: 0.0),
-      ];
+      // Milestone 5.0: detection is rate-based and readings more than 500 ms
+      // apart are data gaps, so the fixture is sampled every 100 ms (10 Hz,
+      // the Demo Mode rate). IP rises 5° per 100 ms (50 °/s, above the
+      // 30 °/s rate derived from ipAngleChangeDeg 3.0) during the events.
+      // Event 1 active readings: 1.0 s .. 2.0 s; event 2: 5.0 s .. 7.0 s.
+      final readings = <SensorReading>[];
+      var ip = 10.0;
+      for (var ms = 0; ms <= 10000; ms += 100) {
+        final active = (ms >= 1000 && ms <= 2000) || (ms >= 5000 && ms <= 7000);
+        if (active) ip += 5.0;
+        readings.add(readingAt(
+          t0.add(Duration(milliseconds: ms)),
+          ip: ip,
+          mcp: 10.0,
+          av: active ? 5.0 : 0.0,
+          mm: active ? 0.3 : 0.0,
+        ));
+      }
 
       final result = BiomechanicalAnalysisService.analyze(
         sessionId: 'movement-events',
@@ -502,7 +516,12 @@ void main() {
       repo.addTestSession(sess, readings: rList);
 
       final service = BiomechanicalAnalysisService(repo);
-      final analysis = await service.analyzeSession('repo-sess-1');
+      // Readings are 10 s apart; allow that interval explicitly (Milestone 5.0
+      // default maximum integration interval is 500 ms).
+      final analysis = await service.analyzeSession(
+        'repo-sess-1',
+        config: const BiomechanicalAnalysisConfig(maxReadingGap: Duration(seconds: 15)),
+      );
 
       expect(analysis.sessionId, 'repo-sess-1');
       expect(analysis.sampleCount, 3);

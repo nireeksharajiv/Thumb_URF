@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/theme/app_theme.dart';
+
 import '../../domain/models/session_analytics.dart';
 
 /// Card widget displaying Thumb-Tip Force and Kinematic Motion metrics:
@@ -95,7 +97,9 @@ class ForceMotionCard extends StatelessWidget {
                   Expanded(
                     child: _Tile(
                       label: 'Peak Angular Vel',
-                      value: '${analytics.peakAngularVelocity.toStringAsFixed(1)} °/s',
+                      value: analytics.peakAngularVelocity == null
+                          ? '—'
+                          : '${analytics.peakAngularVelocity!.toStringAsFixed(1)} °/s',
                       icon: Icons.speed,
                       isPeak: true,
                     ),
@@ -116,7 +120,7 @@ class ForceMotionCard extends StatelessWidget {
                   Expanded(
                     child: _Tile(
                       label: 'Peak Magnitude',
-                      value: analytics.peakMotionMagnitude.toStringAsFixed(2),
+                      value: analytics.peakMotionMagnitude?.toStringAsFixed(2) ?? '—',
                       icon: Icons.trending_up,
                       isPeak: true,
                     ),
@@ -147,14 +151,11 @@ class _Tile extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
           color: isPeak
-              ? Colors.amber.withAlpha(25)
-              : Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(50),
-          borderRadius: BorderRadius.circular(10),
+              ? context.tone(AppTone.warning).background
+              : Theme.of(context).colorScheme.surfaceContainer,
+          borderRadius: BorderRadius.circular(12),
           border: isPeak
-              ? Border.all(
-                  color: Colors.amber.shade700.withAlpha(120),
-                  width: 1,
-                )
+              ? Border.all(color: context.tone(AppTone.warning).border)
               : null,
         ),
         child: Row(
@@ -162,7 +163,9 @@ class _Tile extends StatelessWidget {
             Icon(
               icon,
               size: 18,
-              color: isPeak ? Colors.amber.shade900 : Theme.of(context).colorScheme.primary,
+              color: isPeak
+                  ? context.tone(AppTone.warning).foreground
+                  : Theme.of(context).colorScheme.primary,
             ),
             const SizedBox(width: 8),
             Expanded(

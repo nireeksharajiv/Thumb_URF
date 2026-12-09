@@ -623,13 +623,23 @@ void main() {
       expect(find.text('Delete Session?'), findsOneWidget);
       await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
       await tester.pump();
-      await tester.runAsync(() async {
-        await Future.delayed(const Duration(milliseconds: 500));
-      });
-      await tester.pumpAndSettle();
 
-      // Sheet closed and session removed
+      // Deletion is awaited (real file I/O): while it runs the sheet shows a
+      // progress indicator instead of the delete button. Alternate real
+      // event-loop turns with frames until the sheet closes.
+      for (var i = 0;
+          i < 40 && find.text('Session Summary').evaluate().isNotEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // Sheet closed, success reported and session removed
       expect(find.text('Session Summary'), findsNothing);
+      expect(find.text('Session deleted.'), findsOneWidget);
       expect(find.text('No completed sessions yet'), findsOneWidget);
       expect(await repo.getSessions(), isEmpty);
 

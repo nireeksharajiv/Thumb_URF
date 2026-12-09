@@ -45,7 +45,7 @@ class ResearchRecommendation {
     this.referenceValue,
     this.unit,
     DateTime? generatedAt,
-  }) : generatedAt = generatedAt ?? DateTime.utc(2026, 9, 10);
+  }) : generatedAt = (generatedAt ?? DateTime.now()).toUtc();
 
   final String id;
   final String title;

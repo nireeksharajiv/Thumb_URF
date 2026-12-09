@@ -69,6 +69,20 @@ class FakeMonitoringSessionRepository extends ChangeNotifier
 void main() {
   final t0 = DateTime.utc(2026, 9, 10, 10, 0, 0);
 
+  /// 60 s of dense (100 ms) high-load readings: IP sweeps 10°↔90°,
+  /// MCP 10°↔80°, force 9.0–9.5 N, angular velocity 180–200 °/s.
+  List<SensorReading> highExposureReadings(DateTime start) => [
+        for (var i = 0; i <= 600; i++)
+          SensorReading(
+            timestamp: start.add(Duration(milliseconds: i * 100)),
+            ipAngle: 10.0 + 80.0 * ((i % 20) < 10 ? (i % 20) / 10 : (20 - i % 20) / 10),
+            mcpAngle: 10.0 + 70.0 * ((i % 20) < 10 ? (i % 20) / 10 : (20 - i % 20) / 10),
+            force: i.isEven ? 9.0 : 9.5,
+            angularVelocity: i.isEven ? 180.0 : 200.0,
+            motionMagnitude: 0.4,
+          ),
+      ];
+
   SensorReading reading(int offsetSec, {
     double ip = 30.0,
     double mcp = 20.0,
@@ -169,8 +183,11 @@ void main() {
       // Session Overview values
       expect(find.text('02:00'), findsOneWidget); // Duration
       expect(find.text('3'), findsOneWidget); // Samples count
-      expect(find.text('8'), findsOneWidget); // Movements
-      expect(find.text('4.0 /min'), findsOneWidget); // Rate: 8 / 2 min = 4.0/min
+      // Movements: the overview and the biomechanical card both show the
+      // session's live-detected count (Milestone 5.0: live and analysis agree).
+      expect(find.text('8'), findsWidgets);
+      // Overview and biomechanical card agree on the rate (Milestone 5.0).
+      expect(find.text('4.0 /min'), findsWidgets); // Rate: 8 / 2 min = 4.0/min
 
       // Joint Kinematics values
       expect(find.text('IP Joint (Interphalangeal)'), findsOneWidget);
@@ -332,7 +349,7 @@ void main() {
 
       // Navigate to Analytics via the Home quick-access card.
       // Use ensureVisible: the card may be below the fold in the 800x600 test viewport.
-      final analyticsFinder = find.text('Analytics');
+      final analyticsFinder = find.byKey(const Key('home_quick_analytics'));
       await tester.ensureVisible(analyticsFinder);
       await tester.tap(analyticsFinder);
       await tester.pump();
@@ -428,7 +445,10 @@ void main() {
 
       expect(find.byType(BiomechanicalExposureCard), findsOneWidget);
       expect(find.text('BIOMECHANICAL EXPOSURE'), findsOneWidget);
-      expect(find.text('0.00 N·s'), findsOneWidget);
+      // Milestone 5.0: with no readings, cumulative exposure is unavailable
+      // and shown as '—', never as a measured 0.00 N·s.
+      expect(find.text('0.00 N·s'), findsNothing);
+      expect(find.text('—'), findsWidgets);
       expect(find.text('1.20 N'), findsWidgets); // Average force fallback from session metadata
     });
 
@@ -478,12 +498,10 @@ void main() {
         end: t0.add(const Duration(seconds: 60)),
         movementCount: 50,
       );
-      // High forces and high velocities to trigger high exposure
-      final rList = [
-        reading(0, ip: 10, mcp: 10, force: 9.0, av: 180.0),
-        reading(30, ip: 90, mcp: 80, force: 9.5, av: 200.0),
-        reading(60, ip: 10, mcp: 10, force: 9.0, av: 180.0),
-      ];
+      // High forces and high velocities to trigger high exposure. Readings
+      // are dense (100 ms): since Milestone 5.0, sparse readings 30 s apart
+      // are data gaps and generate no integrated exposure.
+      final rList = highExposureReadings(t0);
       repo.addTestSession(s, readings: rList);
 
       await tester.pumpWidget(createTestApp(AnalyticsPage(repository: repo)));
@@ -528,11 +546,7 @@ void main() {
         end: t0.add(const Duration(hours: 1, seconds: 60)),
         movementCount: 40,
       );
-      final rHigh = [
-        reading(0, ip: 10, mcp: 10, force: 9.0, av: 180),
-        reading(30, ip: 90, mcp: 80, force: 9.5, av: 200),
-        reading(60, ip: 10, mcp: 10, force: 9.0, av: 180),
-      ];
+      final rHigh = highExposureReadings(t0.add(const Duration(hours: 1)));
 
       repo.addTestSession(sLow, readings: rLow);
       repo.addTestSession(sHigh, readings: rHigh);

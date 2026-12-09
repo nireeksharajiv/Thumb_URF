@@ -3,13 +3,14 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../../../core/models/sensor_reading.dart';
+import '../../../../core/theme/app_colors.dart';
 
 enum BiomechChannel {
-  ipAngle('IP Angle', '°', Color(0xFF0B5D5E)),
-  mcpAngle('MCP Angle', '°', Color(0xFF1E88E5)),
-  force('Contact Force', 'N', Color(0xFFE65100)),
-  angularVelocity('Angular Velocity', '°/s', Color(0xFF6A1B9A)),
-  motionMagnitude('Motion Magnitude', 'g', Color(0xFF2E7D32));
+  ipAngle('IP Angle', '°', AppColors.primary),
+  mcpAngle('MCP Angle', '°', AppColors.accent),
+  force('Contact Force', 'N', AppColors.warning),
+  angularVelocity('Angular Velocity', '°/s', AppColors.error),
+  motionMagnitude('Motion Magnitude', 'g', AppColors.success);
 
   const BiomechChannel(this.label, this.unit, this.color);
   final String label;
@@ -90,10 +91,16 @@ class _BiomechTimeSeriesChartState extends State<BiomechTimeSeriesChart> {
                       labelStyle: TextStyle(
                         fontSize: 12,
                         fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                        color: isSelected ? channel.color : null,
+                        // Label text stays dark for contrast; the border and
+                        // fill carry the channel colour.
+                        color: isSelected
+                            ? Theme.of(context).colorScheme.onSurface
+                            : null,
                       ),
                       side: BorderSide(
-                        color: isSelected ? channel.color : Colors.grey.shade300,
+                        color: isSelected
+                            ? channel.color
+                            : Theme.of(context).colorScheme.outlineVariant,
                       ),
                       onSelected: (selected) {
                         if (selected) {

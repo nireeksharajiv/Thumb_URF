@@ -42,7 +42,13 @@ class ResearchExposureIndexService {
     );
     final avgExcursion = (sIpExcursion + sMcpExcursion) / 2.0;
 
-    final durationSec = analysis.duration.inMicroseconds / 1000000.0;
+    // Angular change is only summed over valid reading intervals, so the
+    // rate uses the time those intervals cover (pauses and data gaps
+    // excluded). Analyses built without coverage data fall back to duration.
+    final rateBasis = analysis.observedDuration > Duration.zero
+        ? analysis.observedDuration
+        : analysis.duration;
+    final durationSec = rateBasis.inMicroseconds / 1000000.0;
     final totalDelta = analysis.cumulativeAbsoluteIpAngularChange +
         analysis.cumulativeAbsoluteMcpAngularChange;
     final angularChangeRate = durationSec > 0 ? (totalDelta / durationSec) : 0.0;

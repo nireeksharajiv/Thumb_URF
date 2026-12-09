@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/app_ui.dart';
 import '../../domain/models/research_exposure_index.dart';
 
 /// Card widget presenting the composite [ResearchExposureIndex],
@@ -43,6 +45,7 @@ class ResearchExposureIndexCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                const StatusPill(label: 'Not clinically validated'),
               ],
             ),
             const SizedBox(height: 4),
@@ -68,7 +71,7 @@ class ResearchExposureIndexCard extends StatelessWidget {
               label: 'Movement Exposure',
               score: exposureIndex.movementComponent,
               weightPct: config.effectiveMovementWeight * 100,
-              accentColor: const Color(0xFF0284C7),
+              accentColor: AppColors.primary,
               description: 'Repetition rate and percentage of time moving',
             ),
             const SizedBox(height: 10),
@@ -76,7 +79,7 @@ class ResearchExposureIndexCard extends StatelessWidget {
               label: 'Joint Motion Exposure',
               score: exposureIndex.jointMotionComponent,
               weightPct: config.effectiveJointMotionWeight * 100,
-              accentColor: const Color(0xFF7C3AED),
+              accentColor: AppColors.accent,
               description: 'IP & MCP joint excursion and angular change rate',
             ),
             const SizedBox(height: 10),
@@ -84,7 +87,7 @@ class ResearchExposureIndexCard extends StatelessWidget {
               label: 'Force Exposure',
               score: exposureIndex.forceComponent,
               weightPct: config.effectiveForceWeight * 100,
-              accentColor: const Color(0xFFD97706),
+              accentColor: AppColors.warning,
               description: 'Average, peak contact force and threshold exceedance',
             ),
             const SizedBox(height: 10),
@@ -92,7 +95,7 @@ class ResearchExposureIndexCard extends StatelessWidget {
               label: 'Motion Intensity Exposure',
               score: exposureIndex.motionIntensityComponent,
               weightPct: config.effectiveMotionIntensityWeight * 100,
-              accentColor: const Color(0xFFDC2626),
+              accentColor: AppColors.error,
               description: 'Angular velocity magnitude and velocity threshold exceedance',
             ),
             const SizedBox(height: 18),
@@ -128,23 +131,14 @@ class _OverallScoreBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final score = index.overallIndex;
-    final (badgeColor, badgeBg, categoryLabel) = switch (index.category) {
-      ResearchExposureCategory.low => (
-          const Color(0xFF0F766E),
-          const Color(0xFFCCFBF1),
-          'Low Exposure',
-        ),
-      ResearchExposureCategory.moderate => (
-          const Color(0xFFB45309),
-          const Color(0xFFFEF3C7),
-          'Moderate Exposure',
-        ),
-      ResearchExposureCategory.high => (
-          const Color(0xFFBE123C),
-          const Color(0xFFFFE4E6),
-          'High Exposure',
-        ),
+    final (tone, categoryLabel) = switch (index.category) {
+      ResearchExposureCategory.low => (AppTone.accent, 'Low Exposure'),
+      ResearchExposureCategory.moderate => (AppTone.warning, 'Moderate Exposure'),
+      ResearchExposureCategory.high => (AppTone.error, 'High Exposure'),
     };
+    final toneColors = context.tone(tone);
+    final badgeColor = toneColors.foreground;
+    final badgeBg = toneColors.background;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -234,7 +228,7 @@ class _OverallScoreBanner extends StatelessWidget {
               value: (score / 100.0).clamp(0.0, 1.0),
               minHeight: 8,
               backgroundColor: theme.colorScheme.surfaceContainerHighest,
-              valueColor: AlwaysStoppedAnimation<Color>(badgeColor),
+              valueColor: AlwaysStoppedAnimation<Color>(toneColors.indicator),
             ),
           ),
         ],
@@ -266,9 +260,9 @@ class _ComponentBarTile extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
+        color: theme.cardTheme.color,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -294,7 +288,7 @@ class _ComponentBarTile extends StatelessWidget {
                 '${clampedScore.toStringAsFixed(1)} / 100',
                 style: theme.textTheme.bodyMedium?.copyWith(
                   fontWeight: FontWeight.bold,
-                  color: accentColor,
+                  color: theme.colorScheme.onSurface,
                 ),
               ),
             ],
@@ -305,7 +299,7 @@ class _ComponentBarTile extends StatelessWidget {
             child: LinearProgressIndicator(
               value: clampedScore / 100.0,
               minHeight: 6,
-              backgroundColor: const Color(0xFFF1F5F9),
+              backgroundColor: theme.colorScheme.surfaceContainerHighest,
               valueColor: AlwaysStoppedAnimation<Color>(accentColor),
             ),
           ),
@@ -345,28 +339,30 @@ class _ExplainabilityBox extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
+        color: theme.colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.trending_up,
                 size: 16,
-                color: Color(0xFF475569),
+                color: theme.colorScheme.onSurfaceVariant,
               ),
               const SizedBox(width: 6),
-              Text(
-                highest.score > 0
-                    ? 'Primary Contributor: ${highest.label} (${highest.score.toStringAsFixed(1)} / 100)'
-                    : 'No active loading detected in this session',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: const Color(0xFF1E293B),
+              Expanded(
+                child: Text(
+                  highest.score > 0
+                      ? 'Primary Contributor: ${highest.label} (${highest.score.toStringAsFixed(1)} / 100)'
+                      : 'No active loading detected in this session',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: theme.colorScheme.onSurface,
+                  ),
                 ),
               ),
             ],
@@ -375,7 +371,7 @@ class _ExplainabilityBox extends StatelessWidget {
           Text(
             index.explanation,
             style: theme.textTheme.bodySmall?.copyWith(
-              color: const Color(0xFF475569),
+              color: theme.colorScheme.onSurfaceVariant,
               fontSize: 11.5,
               height: 1.35,
             ),
@@ -396,26 +392,26 @@ class _ConfigurationDetailsTile extends StatelessWidget {
     final theme = Theme.of(context);
 
     return Material(
-      color: Colors.white,
+      color: theme.cardTheme.color,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: const BorderSide(color: Color(0xFFE2E8F0)),
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: theme.colorScheme.outlineVariant),
       ),
       child: Theme(
         data: theme.copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
           tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
           childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-          leading: const Icon(Icons.tune_outlined, size: 18, color: Color(0xFF64748B)),
+          leading: Icon(Icons.tune_outlined, size: 18, color: theme.colorScheme.onSurfaceVariant),
           title: Text(
             'Prototype Configuration & Reference Baselines',
             style: theme.textTheme.bodySmall?.copyWith(
               fontWeight: FontWeight.w600,
-              color: const Color(0xFF334155),
+              color: theme.colorScheme.onSurface,
             ),
           ),
           children: [
-            const Divider(height: 1, color: Color(0xFFE2E8F0)),
+            Divider(height: 1, color: theme.colorScheme.outlineVariant),
             const SizedBox(height: 10),
             _ConfigRow(label: 'Ref Movements / Min', value: '${config.refMovementsPerMinute.toStringAsFixed(0)} /min'),
             _ConfigRow(label: 'Ref IP Excursion', value: '${config.refIpExcursion.toStringAsFixed(0)}°'),
@@ -433,15 +429,15 @@ class _ConfigurationDetailsTile extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: const Color(0xFFF1F5F9),
-                borderRadius: BorderRadius.circular(6),
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
                 '• Reference values are configurable research-prototype parameters.\n'
                 '• They are NOT clinical thresholds.\n'
                 '• The index is NOT clinically validated.',
                 style: theme.textTheme.labelSmall?.copyWith(
-                  color: const Color(0xFF475569),
+                  color: theme.colorScheme.onSurfaceVariant,
                   fontSize: 10.5,
                   height: 1.35,
                 ),
@@ -469,11 +465,11 @@ class _ConfigRow extends StatelessWidget {
         children: [
           Text(
             label,
-            style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11),
           ),
           Text(
             value,
-            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF1E293B)),
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(fontSize: 11),
           ),
         ],
       ),
@@ -483,38 +479,13 @@ class _ConfigRow extends StatelessWidget {
 
 class _IndexResearchDisclaimer extends StatelessWidget {
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFFBEB),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFFFDE68A)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Icon(
-            Icons.shield_outlined,
-            size: 16,
-            color: Color(0xFFB45309),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Research prototype exposure metric. This index is not a clinical risk prediction, '
-              'diagnosis, or medical assessment and has not been clinically validated.',
-              style: TextStyle(
-                fontSize: 11,
-                color: Colors.amber.shade900,
-                height: 1.3,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const ToneBanner(
+    message:
+        'Research prototype exposure metric. This index is not a clinical risk prediction, '
+        'diagnosis, or medical assessment and has not been clinically validated.',
+    tone: AppTone.warning,
+    icon: Icons.shield_outlined,
+  );
 }
 
 class _SectionSubheader extends StatelessWidget {

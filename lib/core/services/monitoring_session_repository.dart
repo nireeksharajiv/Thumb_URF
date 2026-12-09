@@ -33,3 +33,41 @@ abstract class MonitoringSessionRepository implements Listenable {
   /// Retrieves raw sensor readings associated with [sessionId], ordered by timestamp ascending.
   Future<List<SensorReading>> getSensorReadings(String sessionId);
 }
+
+/// A read-only repository with no sessions.
+///
+/// Used as a safe placeholder when a page is built without a repository.
+class EmptyMonitoringSessionRepository implements MonitoringSessionRepository {
+  const EmptyMonitoringSessionRepository();
+
+  @override
+  void addListener(VoidCallback listener) {}
+
+  @override
+  void removeListener(VoidCallback listener) {}
+
+  @override
+  Future<void> deleteSession(String id) async {}
+
+  @override
+  Future<MonitoringSession?> getSessionById(String id) async => null;
+
+  @override
+  Future<List<MonitoringSession>> getSessions() async => const [];
+
+  @override
+  Future<List<SensorReading>> getSensorReadings(String sessionId) async =>
+      const [];
+
+  @override
+  Future<void> saveSensorReadings(
+    String sessionId,
+    List<SensorReading> readings,
+  ) async {}
+
+  @override
+  Future<void> saveSession(
+    MonitoringSession session, {
+    List<SensorReading>? readings,
+  }) async {}
+}

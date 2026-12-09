@@ -6,22 +6,49 @@ import '../../../core/models/sync_status.dart';
 import '../../../core/services/local_monitoring_session_repository.dart';
 import '../../../core/services/monitoring_session_repository.dart';
 import '../../../core/services/session_sync_service.dart';
+import '../../../core/services/merged_session_repository.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/formatters.dart';
+import '../../../core/widgets/app_ui.dart';
+import '../../../core/widgets/empty_state_view.dart';
 
 /// Displays the history of completed monitoring sessions.
 ///
-/// Shows an empty state when no sessions exist, or a list of [_SessionCard]
-/// widgets (newest first) when sessions are available.
-/// Supports tapping on a session to inspect detailed biomechanical summaries
-/// and delete sessions safely.
+/// Shows a loading indicator while a remote repository is queried, an error
+/// state (with Retry) when loading fails, an empty state when no sessions
+/// exist, or a list of [_SessionCard] widgets (newest first).
+///
+/// Tapping a session opens its details, from which the user can delete it,
+/// sync it, or jump to Analytics / Recommendations for that session.
 class SessionsPage extends StatefulWidget {
   const SessionsPage({
     this.repository,
     this.syncService,
+    this.initialSessionId,
+    this.onInitialSessionHandled,
+    this.onOpenAnalytics,
+    this.onOpenRecommendations,
+    this.onStartMonitoring,
     super.key,
   });
 
   final MonitoringSessionRepository? repository;
   final SessionSyncService? syncService;
+
+  /// When set, the details of this session are opened once it is loaded.
+  final String? initialSessionId;
+
+  /// Called once [initialSessionId] has been opened (or reported missing).
+  final VoidCallback? onInitialSessionHandled;
+
+  /// Opens Analytics for the given session id.
+  final ValueChanged<String>? onOpenAnalytics;
+
+  /// Opens Recommendations for the given session id.
+  final ValueChanged<String>? onOpenRecommendations;
+
+  /// Navigates to the Monitor tab (used by the empty state).
+  final VoidCallback? onStartMonitoring;
 
   @override
   State<SessionsPage> createState() => _SessionsPageState();
@@ -29,14 +56,29 @@ class SessionsPage extends StatefulWidget {
 
 class _SessionsPageState extends State<SessionsPage> {
   List<MonitoringSession> _sessions = [];
+  bool _isLoading = false;
+  String? _loadError;
+  String? _pendingSessionId;
+
+  /// True once the first full listing has finished (successfully or not).
+  /// Deep links wait for it so cloud-only sessions can be found.
+  bool _initialLoadDone = false;
 
   @override
   void initState() {
     super.initState();
+    _pendingSessionId = widget.initialSessionId;
     _syncFromLocalCache();
     widget.repository?.addListener(_onRepositoryChanged);
     widget.syncService?.addListener(_onSyncChanged);
+    // Show on-device sessions immediately; only spin when there is nothing
+    // to show while the (remote) listing loads.
+    _isLoading =
+        widget.repository != null &&
+        widget.repository is! LocalMonitoringSessionRepository &&
+        _sessions.isEmpty;
     _loadSessionsAsync();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _tryOpenPending());
   }
 
   @override
@@ -52,14 +94,17 @@ class _SessionsPageState extends State<SessionsPage> {
       oldWidget.syncService?.removeListener(_onSyncChanged);
       widget.syncService?.addListener(_onSyncChanged);
     }
+    if (widget.initialSessionId != null &&
+        widget.initialSessionId != oldWidget.initialSessionId) {
+      _pendingSessionId = widget.initialSessionId;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _tryOpenPending());
+    }
   }
 
   @override
   void dispose() {
-    try {
-      widget.repository?.removeListener(_onRepositoryChanged);
-      widget.syncService?.removeListener(_onSyncChanged);
-    } catch (_) {}
+    widget.repository?.removeListener(_onRepositoryChanged);
+    widget.syncService?.removeListener(_onSyncChanged);
     super.dispose();
   }
 
@@ -71,7 +116,23 @@ class _SessionsPageState extends State<SessionsPage> {
     final repo = widget.repository;
     if (repo is LocalMonitoringSessionRepository) {
       _sessions = repo.sessions.reversed.toList();
+    } else if (repo is MergedSessionRepository) {
+      _sessions = repo.local.sessions.reversed.toList();
     }
+  }
+
+  /// Whether [sessionId] has a copy on this device (and can therefore be
+  /// uploaded). Repositories without a cloud side are always on-device.
+  bool _isOnDevice(String sessionId) {
+    final repo = widget.repository;
+    return repo is MergedSessionRepository ? repo.isOnDevice(sessionId) : true;
+  }
+
+  /// Whether the cloud copy of [sessionId] is known to be missing readings.
+  bool _isCloudIncomplete(String sessionId) {
+    final repo = widget.repository;
+    return repo is MergedSessionRepository &&
+        repo.incompleteCloudSessionIds.contains(sessionId);
   }
 
   void _onRepositoryChanged() {
@@ -87,16 +148,68 @@ class _SessionsPageState extends State<SessionsPage> {
 
   Future<void> _loadSessionsAsync() async {
     final repo = widget.repository;
-    if (repo == null) return;
+    if (repo == null) {
+      _initialLoadDone = true;
+      return;
+    }
     try {
       final fetched = await repo.getSessions();
-      if (mounted) {
-        setState(() {
-          _sessions = fetched;
-        });
+      if (!mounted) return;
+      String? cloudError;
+      if (repo is MergedSessionRepository) {
+        if (repo.lastCloudError != null) {
+          cloudError =
+              'Cloud sessions could not be loaded; showing sessions stored on this device. ${repo.lastCloudError}';
+        } else {
+          // Sessions listed by the cloud are synced, wherever they came from,
+          // unless their readings upload is known to be incomplete.
+          widget.syncService?.markPresentInCloud(repo.verifiedCloudSessionIds);
+        }
       }
-    } catch (_) {
-      // Keep existing local/cached state on error
+      setState(() {
+        _sessions = fetched;
+        _loadError = cloudError;
+        _isLoading = false;
+      });
+    } catch (e) {
+      debugPrint('SessionsPage: failed to load sessions: $e');
+      if (!mounted) return;
+      setState(() {
+        _loadError = 'Unable to load sessions. $e';
+        _isLoading = false;
+      });
+    }
+    _initialLoadDone = true;
+    _tryOpenPending();
+  }
+
+  Future<void> _retryLoad() async {
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
+    await _loadSessionsAsync();
+  }
+
+  /// Opens the session requested via [SessionsPage.initialSessionId] once the
+  /// session list is available.
+  void _tryOpenPending() {
+    final id = _pendingSessionId;
+    if (id == null || !mounted || _isLoading || !_initialLoadDone) return;
+    _pendingSessionId = null;
+    widget.onInitialSessionHandled?.call();
+    final match = _sessions.where((s) => s.id == id);
+    if (match.isNotEmpty) {
+      _openSessionDetails(match.first);
+    } else {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'That session could not be found. It may have been deleted.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     }
   }
 
@@ -108,26 +221,86 @@ class _SessionsPageState extends State<SessionsPage> {
         session: session,
         repository: widget.repository,
         syncService: widget.syncService,
-        onDeleted: () {
-          Navigator.of(ctx).pop();
-        },
+        isOnDevice: _isOnDevice(session.id),
+        onDeleted: () => Navigator.of(ctx).pop(),
+        onOpenAnalytics: widget.onOpenAnalytics == null
+            ? null
+            : () {
+                Navigator.of(ctx).pop();
+                widget.onOpenAnalytics!(session.id);
+              },
+        onOpenRecommendations: widget.onOpenRecommendations == null
+            ? null
+            : () {
+                Navigator.of(ctx).pop();
+                widget.onOpenRecommendations!(session.id);
+              },
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.repository == null && _sessions.isEmpty) {
-      return const _EmptyState();
+    if (_isLoading && _sessions.isEmpty) {
+      return const SafeArea(
+        child: Padding(
+          padding: AppSpacing.pagePadding,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PageHeader(
+                title: 'Sessions',
+                subtitle: 'Biomechanical monitoring session history',
+              ),
+              Expanded(
+                child: Center(
+                  child: CircularProgressIndicator(key: Key('sessions_loading')),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
     }
 
-    return _sessions.isEmpty
-        ? const _EmptyState()
-        : _SessionList(
-            sessions: _sessions,
-            syncService: widget.syncService,
-            onSessionTap: _openSessionDetails,
-          );
+    if (_loadError != null && _sessions.isEmpty) {
+      return EmptyStateView(
+        heading: 'Sessions',
+        subheading: 'Biomechanical monitoring session history',
+        icon: Icons.cloud_off_outlined,
+        title: 'Sessions could not be loaded',
+        message: _loadError!,
+        isError: true,
+        actionLabel: 'Retry',
+        actionIcon: Icons.refresh,
+        actionKey: const Key('sessions_retry_button'),
+        onAction: _retryLoad,
+      );
+    }
+
+    if (_sessions.isEmpty) {
+      return EmptyStateView(
+        heading: 'Sessions',
+        subheading: 'Biomechanical monitoring session history',
+        icon: Icons.timer_outlined,
+        title: 'No completed sessions yet',
+        message: 'Start a monitoring session on the Monitor tab.\nCompleted sessions will appear here.',
+        actionLabel: 'Start Monitoring',
+        actionIcon: Icons.play_arrow,
+        actionKey: const Key('sessions_start_monitoring_button'),
+        onAction: widget.onStartMonitoring,
+      );
+    }
+
+    return _SessionList(
+      sessions: _sessions,
+      syncService: widget.syncService,
+      loadError: _loadError,
+      onRetry: _retryLoad,
+      onSessionTap: _openSessionDetails,
+      isOnDevice: _isOnDevice,
+      isCloudIncomplete: _isCloudIncomplete,
+    );
   }
 }
 
@@ -135,241 +308,112 @@ class _SessionsPageState extends State<SessionsPage> {
 // Private widgets
 // ─────────────────────────────────────────────────────────────────────────────
 
-class _EmptyState extends StatelessWidget {
-  const _EmptyState();
-
-  @override
-  Widget build(BuildContext context) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Sessions',
-                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Biomechanical monitoring session history',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const Spacer(),
-              Center(
-                child: Column(
-                  children: [
-                    Icon(
-                      Icons.timer_outlined,
-                      size: 64,
-                      color: Theme.of(context).colorScheme.outline,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'No completed sessions yet',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Start a monitoring session on the Monitor tab.\nCompleted sessions will appear here.',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-              const Spacer(),
-            ],
-          ),
-        ),
-      );
-}
-
 class _SessionList extends StatelessWidget {
   const _SessionList({
     required this.sessions,
     this.syncService,
+    this.loadError,
+    this.onRetry,
     required this.onSessionTap,
+    required this.isOnDevice,
+    this.isCloudIncomplete,
   });
 
   final List<MonitoringSession> sessions;
   final SessionSyncService? syncService;
+  final String? loadError;
+  final VoidCallback? onRetry;
   final ValueChanged<MonitoringSession> onSessionTap;
-
-  @override
-  Widget build(BuildContext context) => SafeArea(
-        child: CustomScrollView(
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-              sliver: SliverToBoxAdapter(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Sessions',
-                            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Biomechanical monitoring session history · ${sessions.length} record${sessions.length == 1 ? '' : 's'}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (syncService != null)
-                      TextButton.icon(
-                        key: const Key('sync_all_button'),
-                        icon: const Icon(Icons.sync, size: 18),
-                        label: const Text('Sync All'),
-                        onPressed: () async {
-                          final count = await syncService!.syncAllUnsynced();
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  count > 0
-                                      ? 'Synchronized $count session(s) to cloud'
-                                      : 'All sessions are already up to date',
-                                ),
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-              sliver: SliverList.separated(
-                itemCount: sessions.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 12),
-                itemBuilder: (context, index) => _SessionCard(
-                  session: sessions[index],
-                  syncService: syncService,
-                  onTap: () => onSessionTap(sessions[index]),
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-}
-
-class _SessionCard extends StatelessWidget {
-  const _SessionCard({
-    required this.session,
-    this.syncService,
-    this.onTap,
-  });
-
-  final MonitoringSession session;
-  final SessionSyncService? syncService;
-  final VoidCallback? onTap;
+  final bool Function(String sessionId) isOnDevice;
+  final bool Function(String sessionId)? isCloudIncomplete;
 
   @override
   Widget build(BuildContext context) {
-    final start = session.startTime.toLocal();
-    final dateLabel =
-        '${start.day.toString().padLeft(2, '0')}/${start.month.toString().padLeft(2, '0')}/${start.year}';
-    final timeLabel =
-        '${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')}';
-
-    final dur = session.duration;
-    final durLabel =
-        '${dur.inMinutes.toString().padLeft(2, '0')}:${(dur.inSeconds % 60).toString().padLeft(2, '0')}';
-
-    final durMinutes = dur.inSeconds > 0 ? dur.inSeconds / 60.0 : 0.0;
-    final freqLabel = durMinutes > 0
-        ? '${(session.movementCount / durMinutes).toStringAsFixed(1)} /min'
-        : '—';
-
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Header row: label + sync badge + date/time chip.
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      'Completed session',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color:
-                                Theme.of(context).colorScheme.onPrimaryContainer,
-                          ),
-                    ),
+    final demo = sessions.where((s) => s.isSimulated).length;
+    final glove = sessions.length - demo;
+    final active = sessions.fold<Duration>(
+      Duration.zero,
+      (sum, s) => sum + s.activeDuration,
+    );
+    return SafeArea(
+      bottom: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints:
+              const BoxConstraints(maxWidth: AppSpacing.maxContentWidth),
+          child: CustomScrollView(
+            key: const PageStorageKey<String>('sessions_scroll'),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.page, AppSpacing.md, AppSpacing.page, 0),
+                sliver: SliverToBoxAdapter(
+                  child: PageHeader(
+                    title: 'Sessions',
+                    subtitle:
+                        'Biomechanical monitoring session history · ${sessions.length} record${sessions.length == 1 ? '' : 's'}',
+                    trailing: syncService != null && syncService!.canSync
+                        ? _SyncAllButton(syncService: syncService!)
+                        : null,
                   ),
-                  if (syncService != null) ...[
-                    const SizedBox(width: 8),
-                    _SyncBadge(
-                      syncService: syncService,
-                      sessionId: session.id,
-                    ),
-                  ],
-                  const Spacer(),
-                  Text(
-                    '$dateLabel  $timeLabel',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(width: 6),
-                  const Icon(Icons.chevron_right, size: 18, color: Colors.black45),
-                ],
+                ),
               ),
-              const SizedBox(height: 12),
-              const Divider(height: 1),
-              const SizedBox(height: 12),
-              // Core stats in a two-column grid.
-              _StatGrid(
-                stats: [
-                  _Stat('Duration', durLabel),
-                  _Stat('Movements', '${session.movementCount}'),
-                  _Stat('Frequency', freqLabel),
-                  _Stat(
-                    'Avg force',
-                    '${session.averageForce.toStringAsFixed(2)} N',
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.page, 0, AppSpacing.page, AppSpacing.md),
+                sliver: SliverToBoxAdapter(
+                  child: Wrap(
+                    key: const Key('sessions_summary'),
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      StatusPill(
+                        label: '${formatDurationShort(active)} active in total',
+                        tone: AppTone.primary,
+                        icon: Icons.timer_outlined,
+                      ),
+                      if (glove > 0)
+                        StatusPill(
+                          label: '$glove glove',
+                          tone: AppTone.accent,
+                          icon: Icons.sensors,
+                        ),
+                      if (demo > 0)
+                        StatusPill(
+                          label: '$demo demo (simulated)',
+                          tone: AppTone.warning,
+                          icon: Icons.science_outlined,
+                        ),
+                    ],
                   ),
-                  _Stat(
-                    'Peak force',
-                    '${session.peakForce.toStringAsFixed(2)} N',
+                ),
+              ),
+              if (loadError != null)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.page, 0, AppSpacing.page, AppSpacing.sm),
+                  sliver: SliverToBoxAdapter(
+                    child: InlineErrorBanner(
+                      message: 'Showing saved sessions. $loadError',
+                      onRetry: onRetry,
+                    ),
                   ),
-                  _Stat(
-                    'Avg IP angle',
-                    '${session.averageIpAngle.toStringAsFixed(1)}°',
+                ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.page, 0, AppSpacing.page, AppSpacing.xl),
+                sliver: SliverList.separated(
+                  itemCount: sessions.length,
+                  separatorBuilder: (_, _) => AppSpacing.gapSm,
+                  itemBuilder: (context, index) => _SessionCard(
+                    session: sessions[index],
+                    syncService: syncService,
+                    isOnDevice: isOnDevice(sessions[index].id),
+                    cloudIncomplete:
+                        isCloudIncomplete?.call(sessions[index].id) ?? false,
+                    onTap: () => onSessionTap(sessions[index]),
                   ),
-                  _Stat(
-                    'Max IP angle',
-                    '${session.maximumIpAngle.toStringAsFixed(1)}°',
-                  ),
-                  _Stat(
-                    'Avg MCP angle',
-                    '${session.averageMcpAngle.toStringAsFixed(1)}°',
-                  ),
-                ],
+                ),
               ),
             ],
           ),
@@ -379,15 +423,223 @@ class _SessionCard extends StatelessWidget {
   }
 }
 
+/// "Sync All" header action. Shows a spinner and ignores taps while a batch
+/// is running, then reports the real outcome.
+class _SyncAllButton extends StatelessWidget {
+  const _SyncAllButton({required this.syncService});
+
+  final SessionSyncService syncService;
+
+  Future<void> _syncAll(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final errorColor = Theme.of(context).colorScheme.error;
+    final result = await syncService.syncAll();
+    if (result.alreadyRunning) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(result.message),
+        backgroundColor: result.isSuccess ? null : errorColor,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = syncService.isSyncingAll;
+    return TextButton.icon(
+      key: const Key('sync_all_button'),
+      icon: busy
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                key: Key('sync_all_progress'),
+                strokeWidth: 2,
+              ),
+            )
+          : const Icon(Icons.sync, size: 18),
+      label: Text(busy ? 'Syncing...' : 'Sync All'),
+      onPressed: busy ? null : () => _syncAll(context),
+    );
+  }
+}
+
+class _SessionCard extends StatelessWidget {
+  const _SessionCard({
+    required this.session,
+    this.syncService,
+    this.isOnDevice = true,
+    this.cloudIncomplete = false,
+    this.onTap,
+  });
+
+  final MonitoringSession session;
+  final SessionSyncService? syncService;
+  final bool isOnDevice;
+  final bool cloudIncomplete;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final start = session.startTime.toLocal();
+    final dateLabel = formatDate(start);
+    final timeLabel = formatTime(start);
+
+    // Active monitoring time: pauses are excluded (Milestone 5.0).
+    final dur = session.activeDuration;
+    final durLabel = formatClock(dur);
+
+    final durMinutes = dur.inSeconds > 0 ? dur.inSeconds / 60.0 : 0.0;
+    final freqLabel = durMinutes > 0
+        ? (session.movementCount / durMinutes).toStringAsFixed(1)
+        : '—';
+
+    return AppCard(
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header row: date/time + chevron.
+          Row(
+            children: [
+              IconBadge(
+                icon: session.isSimulated
+                    ? Icons.science_outlined
+                    : Icons.sensors,
+                tone: session.isSimulated ? AppTone.warning : AppTone.accent,
+                size: 40,
+              ),
+              AppSpacing.gapSm,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(dateLabel, style: theme.textTheme.titleSmall),
+                    Text(
+                      'Started $timeLabel',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right,
+                size: 22,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+          AppSpacing.gapSm,
+          // Status row: label, data source and cloud sync state.
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const StatusPill(
+                label: 'Completed session',
+                tone: AppTone.primary,
+              ),
+              _SourceChip(session: session),
+              if (syncService != null)
+                _SyncBadge(
+                  syncService: syncService,
+                  sessionId: session.id,
+                  isOnDevice: isOnDevice,
+                  cloudIncomplete: cloudIncomplete,
+                ),
+            ],
+          ),
+          AppSpacing.gapSm,
+          Row(
+            children: [
+              Expanded(
+                child: MetricTile(label: 'Duration', value: durLabel),
+              ),
+              AppSpacing.gapXs,
+              Expanded(
+                child: MetricTile(
+                  label: 'Movements',
+                  value: '${session.movementCount}',
+                  tone: AppTone.accent,
+                ),
+              ),
+              AppSpacing.gapXs,
+              Expanded(
+                child: MetricTile(
+                  label: 'Frequency',
+                  value: freqLabel,
+                  unit: freqLabel == '—' ? null : '/min',
+                  tone: AppTone.warning,
+                ),
+              ),
+            ],
+          ),
+          AppSpacing.gapSm,
+          // Secondary statistics in two columns.
+          _StatGrid(
+            stats: [
+              _Stat(
+                'Avg force',
+                '${session.averageForce.toStringAsFixed(2)} N',
+              ),
+              _Stat(
+                'Peak force',
+                '${session.peakForce.toStringAsFixed(2)} N',
+              ),
+              _Stat(
+                'Avg IP angle',
+                '${session.averageIpAngle.toStringAsFixed(1)}°',
+              ),
+              _Stat(
+                'Max IP angle',
+                '${session.maximumIpAngle.toStringAsFixed(1)}°',
+              ),
+              _Stat(
+                'Avg MCP angle',
+                '${session.averageMcpAngle.toStringAsFixed(1)}°',
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Small chip identifying the session's data source, so a Demo Mode
+/// (simulated) session is never mistaken for a glove recording.
+class _SourceChip extends StatelessWidget {
+  const _SourceChip({required this.session});
+
+  final MonitoringSession session;
+
+  @override
+  Widget build(BuildContext context) => SourceBadge(
+    key: Key('session_source_${session.id}'),
+    isSimulated: session.isSimulated,
+  );
+}
+
 /// Status badge showing current cloud synchronization state.
 class _SyncBadge extends StatelessWidget {
   const _SyncBadge({
     required this.syncService,
     required this.sessionId,
+    this.isOnDevice = true,
+    this.cloudIncomplete = false,
   });
 
   final SessionSyncService? syncService;
   final String sessionId;
+
+  /// True when the cloud copy is missing readings (unfinished upload).
+  final bool cloudIncomplete;
+
+  /// False for sessions that exist only in the cloud.
+  final bool isOnDevice;
 
   @override
   Widget build(BuildContext context) {
@@ -397,66 +649,72 @@ class _SyncBadge extends StatelessWidget {
       listenable: syncService!,
       builder: (context, _) {
         final state = syncService!.getSyncState(sessionId);
-        final Color color;
+        final AppTone tone;
         final IconData icon;
         final String label;
 
         switch (state) {
+          case SyncState.synced when cloudIncomplete:
+          case SyncState.localOnly when cloudIncomplete:
+            tone = AppTone.error;
+            icon = Icons.cloud_off_outlined;
+            label = isOnDevice ? 'Upload incomplete' : 'Cloud data incomplete';
+            break;
           case SyncState.synced:
-            color = Colors.green.shade700;
-            icon = Icons.cloud_done_outlined;
-            label = 'Synced';
+            tone = AppTone.success;
+            icon = isOnDevice ? Icons.cloud_done_outlined : Icons.cloud_queue;
+            label = isOnDevice ? 'Synced' : 'Cloud only';
             break;
           case SyncState.syncing:
-            color = Colors.blue.shade700;
+            tone = AppTone.primary;
             icon = Icons.cloud_upload_outlined;
             label = 'Syncing...';
             break;
           case SyncState.syncFailed:
-            color = Colors.red.shade700;
+            tone = AppTone.error;
             icon = Icons.cloud_off_outlined;
             label = 'Sync failed';
             break;
           case SyncState.localOnly:
-            color = Colors.grey.shade600;
-            icon = Icons.cloud_outlined;
-            label = 'Local only';
+            // Signed-in users can upload it: it is waiting to sync. Demo
+            // users cannot: it simply lives on this device.
+            final pending = syncService!.canSync;
+            tone = pending ? AppTone.warning : AppTone.neutral;
+            icon = pending ? Icons.cloud_upload_outlined : Icons.cloud_outlined;
+            label = pending ? 'Pending sync' : 'Local only';
             break;
         }
 
+        final c = context.tone(tone);
         return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
-            color: color.withAlpha(25),
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: color.withAlpha(80)),
+            color: c.background,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(color: c.border),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (state == SyncState.syncing)
-                Padding(
-                  padding: const EdgeInsets.only(right: 4),
-                  child: SizedBox(
-                    width: 10,
-                    height: 10,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.5,
-                      valueColor: AlwaysStoppedAnimation<Color>(color),
-                    ),
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.only(right: 4),
-                  child: Icon(icon, size: 12, color: color),
-                ),
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: state == SyncState.syncing
+                    ? SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.5,
+                          valueColor:
+                              AlwaysStoppedAnimation<Color>(c.foreground),
+                        ),
+                      )
+                    : Icon(icon, size: 14, color: c.foreground),
+              ),
               Text(
                 label,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  color: color,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: c.foreground,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ],
@@ -474,12 +732,20 @@ class _SessionDetailsSheet extends StatefulWidget {
     this.repository,
     this.syncService,
     this.onDeleted,
+    this.onOpenAnalytics,
+    this.onOpenRecommendations,
+    this.isOnDevice = true,
   });
 
   final MonitoringSession session;
   final MonitoringSessionRepository? repository;
   final SessionSyncService? syncService;
+
+  /// False when the session exists only in the cloud (nothing to upload).
+  final bool isOnDevice;
   final VoidCallback? onDeleted;
+  final VoidCallback? onOpenAnalytics;
+  final VoidCallback? onOpenRecommendations;
 
   @override
   State<_SessionDetailsSheet> createState() => _SessionDetailsSheetState();
@@ -487,6 +753,64 @@ class _SessionDetailsSheet extends StatefulWidget {
 
 class _SessionDetailsSheetState extends State<_SessionDetailsSheet> {
   bool _isSyncing = false;
+  bool _isDeleting = false;
+  late final Future<List<SensorReading>>? _readingsFuture = widget.repository
+      ?.getSensorReadings(widget.session.id);
+
+  Future<void> _confirmAndDelete() async {
+    final repository = widget.repository;
+    if (repository == null || _isDeleting) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Delete Session?'),
+        content: const Text(
+          'Are you sure you want to delete this monitoring session and all its stored readings?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm_delete_session_button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.errorText,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dCtx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    // Capture before awaiting: the sheet may be closed afterwards.
+    final messenger = ScaffoldMessenger.of(context);
+    final errorColor = Theme.of(context).colorScheme.error;
+    setState(() => _isDeleting = true);
+    try {
+      await repository.deleteSession(widget.session.id);
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Session deleted.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      widget.onDeleted?.call();
+    } catch (e) {
+      debugPrint('SessionsPage: delete failed: $e');
+      if (mounted) setState(() => _isDeleting = false);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Could not delete session: $e'),
+          backgroundColor: errorColor,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
 
   Future<void> _handleSync() async {
     final service = widget.syncService;
@@ -505,7 +829,7 @@ class _SessionDetailsSheetState extends State<_SessionDetailsSheet> {
               ? 'Session synchronized with cloud database.'
               : 'Sync failed: ${syncInfo.errorMessage ?? "Unknown error"}',
         ),
-        backgroundColor: success ? Colors.green.shade800 : Colors.red.shade800,
+        backgroundColor: success ? AppColors.successText : AppColors.errorText,
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -513,256 +837,373 @@ class _SessionDetailsSheetState extends State<_SessionDetailsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final start = widget.session.startTime.toLocal();
-    final end = widget.session.endTime.toLocal();
-    final dur = widget.session.duration;
+    final theme = Theme.of(context);
+    final session = widget.session;
+    final start = session.startTime.toLocal();
+    final end = session.endTime.toLocal();
+    final dur = session.duration;
+    final errorTone = context.tone(AppTone.error);
 
     return DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.7,
+      initialChildSize: 0.75,
       minChildSize: 0.4,
       maxChildSize: 0.95,
       builder: (context, scrollController) => SingleChildScrollView(
         controller: scrollController,
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+        padding: const EdgeInsets.fromLTRB(
+            AppSpacing.page, 0, AppSpacing.page, AppSpacing.xxl),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade400,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
             Row(
               children: [
+                IconBadge(
+                  icon: session.isSimulated
+                      ? Icons.science_outlined
+                      : Icons.sensors,
+                  tone: session.isSimulated ? AppTone.warning : AppTone.accent,
+                ),
+                AppSpacing.gapSm,
                 Expanded(
-                  child: Text(
-                    'Session Summary',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Session Summary', style: theme.textTheme.titleLarge),
+                      Text(
+                        '${formatDate(start)} · ${formatTime(start)}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
                   ),
                 ),
                 if (widget.repository != null)
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.red),
-                    tooltip: 'Delete session',
-                    onPressed: () async {
-                      final confirmed = await showDialog<bool>(
-                        context: context,
-                        builder: (dCtx) => AlertDialog(
-                          title: const Text('Delete Session?'),
-                          content: const Text(
-                            'Are you sure you want to delete this monitoring session and all its stored readings?',
+                  _isDeleting
+                      ? const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              key: Key('delete_session_progress'),
+                              strokeWidth: 2,
+                            ),
                           ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.of(dCtx).pop(false),
-                              child: const Text('Cancel'),
-                            ),
-                            FilledButton(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: Colors.red,
-                              ),
-                              onPressed: () => Navigator.of(dCtx).pop(true),
-                              child: const Text('Delete'),
-                            ),
-                          ],
+                        )
+                      : IconButton(
+                          key: const Key('delete_session_button'),
+                          icon: Icon(
+                            Icons.delete_outline,
+                            color: errorTone.foreground,
+                          ),
+                          tooltip: 'Delete session',
+                          onPressed: _confirmAndDelete,
                         ),
-                      );
-                      if (confirmed == true) {
-                        widget.repository!.deleteSession(widget.session.id);
-                        widget.onDeleted?.call();
+              ],
+            ),
+            AppSpacing.gapSm,
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                SourceBadge(isSimulated: session.isSimulated),
+                if (session.isSimulated)
+                  const StatusPill(
+                    label: 'Simulated readings, not glove measurements',
+                    tone: AppTone.warning,
+                  ),
+              ],
+            ),
+            AppSpacing.gapXs,
+            Text(
+              'Session ID: ${session.id}',
+              style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
+            ),
+            AppSpacing.gapMd,
+            Row(
+              children: [
+                Expanded(
+                  child: MetricTile(
+                    label: 'Active time',
+                    value: formatClock(session.activeDuration),
+                    icon: Icons.timer_outlined,
+                  ),
+                ),
+                AppSpacing.gapXs,
+                Expanded(
+                  child: MetricTile(
+                    label: 'Movements',
+                    value: '${session.movementCount}',
+                    icon: Icons.repeat_rounded,
+                    tone: AppTone.accent,
+                  ),
+                ),
+                AppSpacing.gapXs,
+                Expanded(
+                  child: MetricTile(
+                    label: 'Peak force',
+                    value: session.peakForce.toStringAsFixed(2),
+                    unit: 'N',
+                    icon: Icons.touch_app_outlined,
+                    tone: AppTone.warning,
+                  ),
+                ),
+              ],
+            ),
+            AppSpacing.gapMd,
+            _DetailSection(
+              title: 'Timing',
+              children: [
+                _DetailRow('Started', formatFullDateTime(start)),
+                _DetailRow('Ended', formatFullDateTime(end)),
+                _DetailRow(
+                  'Duration',
+                  '${dur.inMinutes}m ${dur.inSeconds % 60}s (${dur.inSeconds} seconds)',
+                ),
+                if (session.pausesRecorded) ...[
+                  _DetailRow(
+                    'Active Duration',
+                    formatDurationShort(session.activeDuration),
+                  ),
+                  _DetailRow(
+                    'Paused',
+                    formatDurationShort(session.totalPausedDuration),
+                  ),
+                ],
+                _DetailRow(
+                  'Total Movements',
+                  session.movementCount.toString(),
+                ),
+                _DetailRow(
+                  'Movement Frequency',
+                  dur.inSeconds > 0
+                      ? '${(session.movementCount / (dur.inSeconds / 60.0)).toStringAsFixed(1)} movements/min'
+                      : '—',
+                ),
+              ],
+            ),
+            AppSpacing.gapSm,
+            _DetailSection(
+              title: 'Biomechanical Metrics',
+              children: [
+                _DetailRow(
+                  'Avg IP Angle',
+                  '${session.averageIpAngle.toStringAsFixed(1)}°',
+                ),
+                _DetailRow(
+                  'Max IP Angle',
+                  '${session.maximumIpAngle.toStringAsFixed(1)}°',
+                ),
+                _DetailRow(
+                  'Avg MCP Angle',
+                  '${session.averageMcpAngle.toStringAsFixed(1)}°',
+                ),
+                _DetailRow(
+                  'Max MCP Angle',
+                  '${session.maximumMcpAngle.toStringAsFixed(1)}°',
+                ),
+                _DetailRow(
+                  'Average Force',
+                  '${session.averageForce.toStringAsFixed(2)} N',
+                ),
+                _DetailRow(
+                  'Peak Force',
+                  '${session.peakForce.toStringAsFixed(2)} N',
+                ),
+                _DetailRow(
+                  'Avg Angular Velocity',
+                  '${session.averageAngularVelocity.toStringAsFixed(1)} °/s',
+                ),
+                _DetailRow(
+                  'Avg Motion Magnitude',
+                  session.averageMotionMagnitude.toStringAsFixed(2),
+                ),
+                if (widget.repository != null)
+                  FutureBuilder<List<SensorReading>>(
+                    future: _readingsFuture,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState == ConnectionState.waiting) {
+                        return const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 16,
+                                height: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                              SizedBox(width: 8),
+                              Text('Checking recorded sensor readings...'),
+                            ],
+                          ),
+                        );
                       }
+                      if (snapshot.hasError) {
+                        return const _DetailRow(
+                          'Stored Sensor Readings',
+                          'Unavailable',
+                        );
+                      }
+                      final count = snapshot.data?.length ?? 0;
+                      return _DetailRow(
+                        'Stored Sensor Readings',
+                        '$count samples recorded',
+                      );
                     },
                   ),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              'Session ID: ${widget.session.id}',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.black54,
-                    fontFamily: 'monospace',
-                  ),
-            ),
-            const SizedBox(height: 16),
-            const Divider(),
-            const SizedBox(height: 12),
-
-            _DetailRow('Started', start.toString().split('.')[0]),
-            _DetailRow('Ended', end.toString().split('.')[0]),
-            _DetailRow(
-              'Duration',
-              '${dur.inMinutes}m ${dur.inSeconds % 60}s (${dur.inSeconds} seconds)',
-            ),
-            _DetailRow('Total Movements', widget.session.movementCount.toString()),
-            _DetailRow(
-              'Movement Frequency',
-              dur.inSeconds > 0
-                  ? '${(widget.session.movementCount / (dur.inSeconds / 60.0)).toStringAsFixed(1)} movements/min'
-                  : '—',
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Biomechanical Metrics',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-            const SizedBox(height: 8),
-            _DetailRow('Avg IP Angle', '${widget.session.averageIpAngle.toStringAsFixed(1)}°'),
-            _DetailRow('Max IP Angle', '${widget.session.maximumIpAngle.toStringAsFixed(1)}°'),
-            _DetailRow('Avg MCP Angle', '${widget.session.averageMcpAngle.toStringAsFixed(1)}°'),
-            _DetailRow('Max MCP Angle', '${widget.session.maximumMcpAngle.toStringAsFixed(1)}°'),
-            _DetailRow('Average Force', '${widget.session.averageForce.toStringAsFixed(2)} N'),
-            _DetailRow('Peak Force', '${widget.session.peakForce.toStringAsFixed(2)} N'),
-            _DetailRow(
-              'Avg Angular Velocity',
-              '${widget.session.averageAngularVelocity.toStringAsFixed(1)} °/s',
-            ),
-            _DetailRow(
-              'Avg Motion Magnitude',
-              widget.session.averageMotionMagnitude.toStringAsFixed(2),
-            ),
-
-            if (widget.repository != null) ...[
-              const SizedBox(height: 8),
-              FutureBuilder<List<SensorReading>>(
-                future: widget.repository!.getSensorReadings(widget.session.id),
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                          SizedBox(width: 8),
-                          Text('Checking recorded sensor readings...'),
-                        ],
+            if (widget.onOpenAnalytics != null ||
+                widget.onOpenRecommendations != null) ...[
+              AppSpacing.gapMd,
+              Row(
+                children: [
+                  if (widget.onOpenAnalytics != null)
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        key: const Key('session_open_analytics_button'),
+                        onPressed: widget.onOpenAnalytics,
+                        icon: const Icon(Icons.insights_outlined, size: 18),
+                        label: const Text('View Analytics'),
                       ),
-                    );
-                  }
-                  final count = snapshot.data?.length ?? 0;
-                  return _DetailRow(
-                    'Stored Sensor Readings',
-                    '$count samples recorded',
-                  );
-                },
+                    ),
+                  if (widget.onOpenAnalytics != null &&
+                      widget.onOpenRecommendations != null)
+                    AppSpacing.gapXs,
+                  if (widget.onOpenRecommendations != null)
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('session_open_recommendations_button'),
+                        onPressed: widget.onOpenRecommendations,
+                        icon: const Icon(Icons.lightbulb_outline, size: 18),
+                        label: const Text(
+                          'View Recommendations',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ],
-
-            const SizedBox(height: 16),
-            const Divider(),
-            const SizedBox(height: 12),
-            Text(
-              'Cloud Synchronization',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-            const SizedBox(height: 8),
-            if (widget.syncService != null) ...[
-              ListenableBuilder(
-                listenable: widget.syncService!,
-                builder: (context, _) {
-                  final syncInfo = widget.syncService!.getSyncInfo(widget.session.id);
-                  final state = syncInfo?.state ?? SyncState.localOnly;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            AppSpacing.gapMd,
+            _DetailSection(
+              title: 'Cloud Synchronization',
+              children: [
+                if (widget.syncService != null &&
+                    widget.syncService!.canSync) ...[
+                  ListenableBuilder(
+                    listenable: widget.syncService!,
+                    builder: (context, _) {
+                      final syncInfo =
+                          widget.syncService!.getSyncInfo(session.id);
+                      final state = syncInfo?.state ?? SyncState.localOnly;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text('Cloud Status', style: Theme.of(context).textTheme.bodyMedium),
-                          _SyncBadge(
-                            syncService: widget.syncService,
-                            sessionId: widget.session.id,
-                          ),
-                        ],
-                      ),
-                      if (syncInfo?.syncedAt != null) ...[
-                        const SizedBox(height: 4),
-                        _DetailRow(
-                          'Last Synced',
-                          syncInfo!.syncedAt!.toLocal().toString().split('.')[0],
-                        ),
-                      ],
-                      if (state == SyncState.syncFailed && syncInfo?.errorMessage != null) ...[
-                        const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: Colors.red.shade50,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: Colors.red.shade200),
-                          ),
-                          child: Row(
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Icon(Icons.error_outline, color: Colors.red, size: 16),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  syncInfo!.errorMessage!,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.red.shade800,
-                                  ),
+                              Text(
+                                'Cloud Status',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
                                 ),
+                              ),
+                              _SyncBadge(
+                                syncService: widget.syncService,
+                                sessionId: session.id,
+                                isOnDevice: widget.isOnDevice,
                               ),
                             ],
                           ),
-                        ),
-                      ],
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          key: const Key('sync_session_button'),
-                          onPressed: _isSyncing ? null : _handleSync,
-                          icon: _isSyncing
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.cloud_upload_outlined),
-                          label: Text(
-                            _isSyncing
-                                ? 'Synchronizing...'
-                                : (state == SyncState.synced
-                                    ? 'Re-sync to Cloud'
-                                    : (state == SyncState.syncFailed
-                                        ? 'Retry Cloud Sync'
-                                        : 'Sync to Cloud')),
-                          ),
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ] else ...[
-              _DetailRow('Cloud Status', 'Local persistence (Offline)'),
-            ],
+                          if (syncInfo?.syncedAt != null) ...[
+                            const SizedBox(height: 4),
+                            _DetailRow(
+                              'Last Synced',
+                              formatFullDateTime(syncInfo!.syncedAt!.toLocal()),
+                            ),
+                          ],
+                          if (state == SyncState.syncFailed &&
+                              syncInfo?.errorMessage != null) ...[
+                            const SizedBox(height: 6),
+                            ToneBanner(
+                              message: syncInfo!.errorMessage!,
+                              tone: AppTone.error,
+                              icon: Icons.error_outline,
+                            ),
+                          ],
+                          if (!widget.isOnDevice) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              'Stored in your cloud account only. This device has no copy to upload.',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ] else ...[
+                            AppSpacing.gapSm,
+                            FilledButton.icon(
+                              key: const Key('sync_session_button'),
+                              onPressed: _isSyncing ? null : _handleSync,
+                              icon: _isSyncing
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.cloud_upload_outlined),
+                              label: Text(
+                                _isSyncing
+                                    ? 'Synchronizing...'
+                                    : (state == SyncState.synced
+                                          ? 'Re-sync to Cloud'
+                                          : (state == SyncState.syncFailed
+                                                ? 'Retry Cloud Sync'
+                                                : 'Sync to Cloud')),
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
+                ] else if (widget.syncService != null) ...[
+                  const _DetailRow('Cloud Status', 'Local only'),
+                  Text(
+                    'Sign in to sync sessions to the cloud.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ] else ...[
+                  const _DetailRow('Cloud Status', 'Local persistence (Offline)'),
+                ],
+              ],
+            ),
           ],
         ),
       ),
     );
   }
+}
+
+/// Titled group of detail rows inside the session sheet.
+class _DetailSection extends StatelessWidget {
+  const _DetailSection({required this.title, required this.children});
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => AppCard(
+    padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(title, style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 6),
+        ...children,
+      ],
+    ),
+  );
 }
 
 class _DetailRow extends StatelessWidget {
@@ -771,27 +1212,31 @@ class _DetailRow extends StatelessWidget {
   final String value;
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Expanded(
-              child: Text(label, style: Theme.of(context).textTheme.bodyMedium),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Text(label, style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            )),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: theme.textTheme.bodyMedium
+                  ?.copyWith(fontWeight: FontWeight.w600),
             ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                value,
-                textAlign: TextAlign.end,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-            ),
-          ],
-        ),
-      );
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// A two-column grid of labelled statistics.
@@ -800,31 +1245,35 @@ class _StatGrid extends StatelessWidget {
   final List<_Stat> stats;
 
   @override
-  Widget build(BuildContext context) => Wrap(
-        spacing: 0,
-        runSpacing: 8,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final theme = Theme.of(context);
+      final width = (constraints.maxWidth - AppSpacing.md) / 2;
+      return Wrap(
+        spacing: AppSpacing.md,
+        runSpacing: 6,
         children: stats
             .map(
               (s) => SizedBox(
-                width: double.infinity,
+                width: width,
                 child: Row(
                   children: [
                     Expanded(
                       child: Text(
                         s.label,
-                        style: Theme.of(context).textTheme.bodyMedium,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
                       ),
                     ),
-                    Text(
-                      s.value,
-                      style: Theme.of(context).textTheme.labelLarge,
-                    ),
+                    Text(s.value, style: theme.textTheme.labelMedium),
                   ],
                 ),
               ),
             )
             .toList(),
       );
+    },
+  );
 }
 
 class _Stat {

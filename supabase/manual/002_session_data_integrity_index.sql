@@ -1,0 +1,48 @@
+-- =============================================================================
+-- Manual script: 002_session_data_integrity_index.sql
+-- Companion to: supabase/migrations/002_session_data_integrity.sql
+-- Description: Performance index for paginated, ordered reads of one
+--              session's readings (ORDER BY timestamp, id).
+--
+-- STATUS: PREPARED, NOT APPLIED. Run manually only after explicit approval,
+-- AFTER migration 002 has been applied.
+--
+-- IMPORTANT: MUST BE EXECUTED OUTSIDE A TRANSACTION.
+--   CREATE INDEX CONCURRENTLY fails with "cannot run inside a transaction
+--   block" if wrapped in BEGIN/COMMIT or sent together with other statements
+--   that a client wraps in a transaction. Run this statement ON ITS OWN, as
+--   the only statement in the request (SQL editor) or in an autocommit
+--   session (psql). Do not add BEGIN/COMMIT.
+--
+-- WHY CONCURRENTLY
+--   A plain CREATE INDEX blocks inserts/deletes on sensor_readings while it
+--   builds. CONCURRENTLY lets uploads continue; it takes longer and waits for
+--   transactions already running on the table to finish.
+--
+-- DATA SAFETY
+--   Creating an index never modifies or deletes rows. The app works without
+--   this index (it only speeds up reading large sessions).
+--
+-- RE-RUNNING
+--   IF NOT EXISTS makes a re-run a no-op once the index exists.
+--   Caveat: if a CONCURRENTLY build is interrupted or fails, Postgres leaves
+--   an INVALID index with this name, and IF NOT EXISTS would then skip it.
+--   After running, check validity with the query at the bottom. If it reports
+--   indisvalid = false, drop it (outside a transaction) and run this script
+--   again:
+--     DROP INDEX CONCURRENTLY IF EXISTS public.idx_sensor_readings_session_timestamp;
+-- =============================================================================
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_sensor_readings_session_timestamp
+    ON public.sensor_readings (session_id, timestamp ASC, id ASC);
+
+-- -----------------------------------------------------------------------------
+-- Verification (read-only; run separately afterwards). Expect one row with
+-- indisvalid = true and indisready = true:
+--
+--   SELECT c.relname AS index_name, i.indisvalid, i.indisready
+--   FROM pg_index i
+--   JOIN pg_class c ON c.oid = i.indexrelid
+--   WHERE c.relname = 'idx_sensor_readings_session_timestamp'
+--     AND i.indrelid = 'public.sensor_readings'::regclass;
+-- -----------------------------------------------------------------------------

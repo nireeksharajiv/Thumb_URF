@@ -26,7 +26,8 @@ class RecommendationService {
     }
 
     final cfg = config ?? RecommendationConfig();
-    final now = timestamp ?? DateTime.utc(2026, 9, 10);
+    // Actual generation time unless the caller supplies one (e.g. in tests).
+    final now = timestamp ?? DateTime.now().toUtc();
     final recommendations = <ResearchRecommendation>[];
 
     // Track triggered dimensional categories (excluding general)

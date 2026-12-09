@@ -4,6 +4,12 @@ import '../../../core/models/monitoring_session.dart';
 import '../../../core/models/sensor_reading.dart';
 import '../../../core/services/local_monitoring_session_repository.dart';
 import '../../../core/services/monitoring_session_repository.dart';
+import '../../../core/widgets/data_source_notice.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/app_ui.dart';
+import '../../../core/widgets/empty_state_view.dart';
+import '../../../core/widgets/research_notice.dart';
+import '../../../core/widgets/session_selector.dart';
 import '../application/analytics_service.dart';
 import '../application/biomechanical_analysis_service.dart';
 import '../application/research_exposure_index_service.dart';
@@ -18,6 +24,7 @@ import 'widgets/biomechanical_exposure_card.dart';
 import 'widgets/force_motion_card.dart';
 import 'widgets/joint_metrics_card.dart';
 import 'widgets/research_exposure_index_card.dart';
+import 'widgets/session_comparison_card.dart';
 
 /// Primary Analytics & Research Telemetry dashboard.
 ///
@@ -30,10 +37,22 @@ class AnalyticsPage extends StatefulWidget {
     this.analyticsService,
     this.biomechanicalAnalysisService,
     this.settingsService,
+    this.initialSessionId,
+    this.onStartMonitoring,
+    this.onOpenRecommendations,
     super.key,
   });
 
   final MonitoringSessionRepository? repository;
+
+  /// Session to select first, e.g. when opened from session details.
+  final String? initialSessionId;
+
+  /// Navigates to the Monitor tab (used by the empty state).
+  final VoidCallback? onStartMonitoring;
+
+  /// Opens Recommendations for the given session.
+  final ValueChanged<String>? onOpenRecommendations;
   final AnalyticsService? analyticsService;
   final BiomechanicalAnalysisService? biomechanicalAnalysisService;
   final SettingsService? settingsService;
@@ -53,16 +72,19 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
   ResearchExposureIndex? _currentExposureIndex;
   List<SensorReading> _currentReadings = [];
   bool _isLoading = true;
+  String? _sessionsError;
+  bool _isLoadingAnalytics = false;
+  String? _analyticsError;
 
   @override
   void initState() {
     super.initState();
-    _analyticsService = widget.analyticsService ??
-        (widget.repository != null ? AnalyticsService(widget.repository!) : AnalyticsService(_DummyRepository()));
+    _selectedSessionId = widget.initialSessionId;
+    final repo =
+        widget.repository ?? const EmptyMonitoringSessionRepository();
+    _analyticsService = widget.analyticsService ?? AnalyticsService(repo);
     _biomechService = widget.biomechanicalAnalysisService ??
-        (widget.repository != null
-            ? BiomechanicalAnalysisService(widget.repository!)
-            : BiomechanicalAnalysisService(_DummyRepository()));
+        BiomechanicalAnalysisService(repo);
 
     _syncFromLocalCache();
     widget.repository?.addListener(_onRepositoryChanged);
@@ -88,10 +110,8 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
 
   @override
   void dispose() {
-    try {
-      widget.repository?.removeListener(_onRepositoryChanged);
-      widget.settingsService?.removeListener(_onSettingsChanged);
-    } catch (_) {}
+    widget.repository?.removeListener(_onRepositoryChanged);
+    widget.settingsService?.removeListener(_onSettingsChanged);
     super.dispose();
   }
 
@@ -105,7 +125,9 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
     final repo = widget.repository;
     if (repo is LocalMonitoringSessionRepository) {
       _sessions = repo.sessions.reversed.toList();
-      if (_sessions.isNotEmpty && _selectedSessionId == null) {
+      if (_sessions.isNotEmpty &&
+          (_selectedSessionId == null ||
+              !_sessions.any((s) => s.id == _selectedSessionId))) {
         _selectedSessionId = _sessions.first.id;
       }
       _isLoading = false;
@@ -135,6 +157,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
       setState(() {
         _sessions = fetched;
         _isLoading = false;
+        _sessionsError = null;
         if (_sessions.isNotEmpty) {
           // Keep current selection if still valid, otherwise pick newest
           if (_selectedSessionId == null ||
@@ -153,15 +176,35 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
       if (_selectedSessionId != null) {
         await _loadAnalyticsForSession(_selectedSessionId!);
       }
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
+    } catch (e) {
+      debugPrint('AnalyticsPage: failed to load sessions: $e');
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _sessionsError = 'Unable to load sessions. $e';
+        });
+      }
     }
+  }
+
+  Future<void> _retrySessions() async {
+    setState(() {
+      _isLoading = true;
+      _sessionsError = null;
+    });
+    await _loadSessionsAsync();
   }
 
   Future<void> _loadAnalyticsForSession(String sessionId) async {
     final repo = widget.repository;
     if (repo == null) return;
 
+    if (mounted) {
+      setState(() {
+        _isLoadingAnalytics = true;
+        _analyticsError = null;
+      });
+    }
     try {
       final settings = widget.settingsService?.settings;
       final biomechConfig = settings != null
@@ -187,14 +230,30 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
           _currentBiomechanicalAnalysis = biomech;
           _currentExposureIndex = exposureIndex;
           _currentReadings = readings;
+          _isLoadingAnalytics = false;
         });
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('AnalyticsPage: failed to compute analytics: $e');
+      if (mounted && _selectedSessionId == sessionId) {
+        setState(() {
+          _isLoadingAnalytics = false;
+          _analyticsError = 'Analytics could not be computed for this session. $e';
+        });
+      }
+    }
   }
 
   void _onSelectSession(String? newId) {
     if (newId == null || newId == _selectedSessionId) return;
-    setState(() => _selectedSessionId = newId);
+    setState(() {
+      _selectedSessionId = newId;
+      // Never show the previous session's figures under a new selection.
+      _currentAnalytics = null;
+      _currentBiomechanicalAnalysis = null;
+      _currentExposureIndex = null;
+      _currentReadings = [];
+    });
     _loadAnalyticsForSession(newId);
   }
 
@@ -206,8 +265,27 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
       );
     }
 
+    if (_sessionsError != null && _sessions.isEmpty) {
+      return Scaffold(
+        body: EmptyStateView(
+          heading: 'Analytics',
+          subheading: 'Biomechanical telemetry & research data',
+          icon: Icons.cloud_off_outlined,
+          title: 'Sessions could not be loaded',
+          message: _sessionsError!,
+          isError: true,
+          actionLabel: 'Retry',
+          actionIcon: Icons.refresh,
+          actionKey: const Key('analytics_retry_button'),
+          onAction: _retrySessions,
+        ),
+      );
+    }
+
     if (widget.repository == null || _sessions.isEmpty) {
-      return const AnalyticsEmptyState();
+      return Scaffold(
+        body: AnalyticsEmptyState(onStartMonitoring: widget.onStartMonitoring),
+      );
     }
 
     final selectedSession = _sessions.firstWhere(
@@ -217,76 +295,137 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
 
     return Scaffold(
       body: SafeArea(
+        bottom: false,
         child: RefreshIndicator(
           onRefresh: _loadSessionsAsync,
           child: SingleChildScrollView(
+            key: const PageStorageKey<String>('analytics_scroll'),
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Header
-                Text(
-                  'Analytics',
-                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
+            padding: AppSpacing.pagePadding,
+            child: Center(
+              child: ConstrainedBox(
+                constraints:
+                    const BoxConstraints(maxWidth: AppSpacing.maxContentWidth),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const PageHeader(
+                      title: 'Analytics',
+                      subtitle: 'Biomechanical research telemetry & kinematics',
+                    ),
+
+                    // Session Selector
+                    SessionSelector(
+                      sessions: _sessions,
+                      selectedSessionId: selectedSession.id,
+                      onSelected: _onSelectSession,
+                    ),
+                    AppSpacing.gapSm,
+                    DataSourceNotice(
+                      key: const Key('analytics_data_source_notice'),
+                      session: selectedSession,
+                      subject: 'analytics',
+                    ),
+                    AppSpacing.gapMd,
+
+                    if (_sessionsError != null) ...[
+                      InlineErrorBanner(
+                        message: 'Showing saved sessions. $_sessionsError',
+                        onRetry: _retrySessions,
                       ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Biomechanical research telemetry & kinematics',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 20),
+                      AppSpacing.gapMd,
+                    ],
 
-                // Session Selector
-                _SessionSelectorCard(
-                  sessions: _sessions,
-                  selectedSessionId: selectedSession.id,
-                  onSelected: _onSelectSession,
-                ),
-                const SizedBox(height: 16),
+                    if (_analyticsError != null)
+                      InlineErrorBanner(
+                        key: const Key('analytics_error_banner'),
+                        message: _analyticsError!,
+                        onRetry: () =>
+                            _loadAnalyticsForSession(selectedSession.id),
+                      )
+                    else if (_currentAnalytics != null) ...[
+                      // 1. Usage overview
+                      const SectionHeader(title: 'Usage overview'),
+                      AnalyticsOverviewCard(analytics: _currentAnalytics!),
 
-                if (_currentAnalytics != null) ...[
-                  // 1. Session Overview Card
-                  AnalyticsOverviewCard(analytics: _currentAnalytics!),
-                  const SizedBox(height: 14),
+                      // 2. Session comparison (stored session values only)
+                      if (_sessions.length > 1) ...[
+                        AppSpacing.gapLg,
+                        const SectionHeader(
+                          title: 'Session comparison',
+                          subtitle: 'Recent sessions side by side · tap a bar to select it',
+                        ),
+                        SessionComparisonCard(
+                          sessions: _sessions,
+                          selectedSessionId: selectedSession.id,
+                          onSelected: _onSelectSession,
+                        ),
+                      ],
 
-                  // 2. IP and MCP Joint Metrics Card
-                  JointMetricsCard(analytics: _currentAnalytics!),
-                  const SizedBox(height: 14),
+                      // 3. IP and MCP joint angles + sensor trends
+                      AppSpacing.gapLg,
+                      const SectionHeader(
+                        title: 'Joint angles & movement trends',
+                        subtitle: 'IP / MCP kinematics and recorded sensor channels',
+                      ),
+                      JointMetricsCard(analytics: _currentAnalytics!),
+                      AppSpacing.gapSm,
+                      BiomechTimeSeriesChart(
+                        key: ValueKey(
+                            '${selectedSession.id}_${_currentReadings.length}'),
+                        readings: _currentReadings,
+                      ),
 
-                  // 3. Force and Motion Card
-                  ForceMotionCard(analytics: _currentAnalytics!),
-                  const SizedBox(height: 14),
+                      // 4. Force exposure
+                      AppSpacing.gapLg,
+                      const SectionHeader(title: 'Force & motion'),
+                      ForceMotionCard(analytics: _currentAnalytics!),
 
-                  // 4. Biomechanical Exposure Card
-                  if (_currentBiomechanicalAnalysis != null) ...[
-                    BiomechanicalExposureCard(analysis: _currentBiomechanicalAnalysis!),
-                    const SizedBox(height: 14),
+                      // 5. Movement frequency & biomechanical exposure
+                      if (_currentBiomechanicalAnalysis != null) ...[
+                        AppSpacing.gapLg,
+                        const SectionHeader(
+                          title: 'Movement frequency & exposure',
+                        ),
+                        BiomechanicalExposureCard(
+                            analysis: _currentBiomechanicalAnalysis!),
+                      ],
+
+                      // 6. Research exposure indicators
+                      if (_currentExposureIndex != null) ...[
+                        AppSpacing.gapLg,
+                        const SectionHeader(
+                          title: 'Research exposure indicators',
+                          subtitle: 'Unvalidated research index · not a clinical risk score',
+                        ),
+                        ResearchExposureIndexCard(
+                            exposureIndex: _currentExposureIndex!),
+                      ],
+
+                      // 7. Recommendations for this session
+                      if (widget.onOpenRecommendations != null) ...[
+                        AppSpacing.gapLg,
+                        _RecommendationsEntryCard(
+                          onOpen: () =>
+                              widget.onOpenRecommendations!(selectedSession.id),
+                        ),
+                      ],
+                      AppSpacing.gapLg,
+
+                      // 8. Research / Non-Diagnostic Framing Disclaimer
+                      const ResearchNotice(
+                        message: 'Research Prototype: Telemetry data and kinematics metrics are computed for '
+                            'biomechanical monitoring purposes only. This system does not provide medical diagnoses, '
+                            'RSI evaluations, or clinical risk determinations.',
+                      ),
+                    ] else if (_isLoadingAnalytics || _selectedSessionId != null)
+                      const Padding(
+                        padding: EdgeInsets.all(32),
+                        child: Center(child: CircularProgressIndicator()),
+                      ),
                   ],
-
-                  // 5. Research Exposure Index Card
-                  if (_currentExposureIndex != null) ...[
-                    ResearchExposureIndexCard(exposureIndex: _currentExposureIndex!),
-                    const SizedBox(height: 14),
-                  ],
-
-                  // 6. Raw Sensor Readings Time-Series Chart
-                  BiomechTimeSeriesChart(
-                    key: ValueKey('${selectedSession.id}_${_currentReadings.length}'),
-                    readings: _currentReadings,
-                  ),
-                  const SizedBox(height: 20),
-
-                  // 7. Research / Non-Diagnostic Framing Disclaimer
-                  const _ResearchDisclaimerCard(),
-                ] else
-                  const Padding(
-                    padding: EdgeInsets.all(32),
-                    child: Center(child: CircularProgressIndicator()),
-                  ),
-              ],
+                ),
+              ),
             ),
           ),
         ),
@@ -295,138 +434,36 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
   }
 }
 
-class _SessionSelectorCard extends StatelessWidget {
-  const _SessionSelectorCard({
-    required this.sessions,
-    required this.selectedSessionId,
-    required this.onSelected,
-  });
-
-  final List<MonitoringSession> sessions;
-  final String selectedSessionId;
-  final ValueChanged<String?> onSelected;
+/// Link to the research-based suggestions for the selected session.
+class _RecommendationsEntryCard extends StatelessWidget {
+  const _RecommendationsEntryCard({required this.onOpen});
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE0E9E8)),
-      ),
+    final theme = Theme.of(context);
+    return AppCard(
+      key: const Key('analytics_open_recommendations_button'),
+      onTap: onOpen,
       child: Row(
         children: [
-          Icon(
-            Icons.history,
-            size: 20,
-            color: Theme.of(context).colorScheme.primary,
-          ),
-          const SizedBox(width: 12),
-          Text(
-            'Session:',
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
+          const IconBadge(icon: Icons.lightbulb_outline, tone: AppTone.warning),
+          AppSpacing.gapSm,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Research recommendations', style: theme.textTheme.titleSmall),
+                Text(
+                  'Suggestions generated from this session’s measurements',
+                  style: theme.textTheme.bodySmall,
                 ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: selectedSessionId,
-                isExpanded: true,
-                icon: const Icon(Icons.arrow_drop_down),
-                items: sessions.map((session) {
-                  final start = session.startTime.toLocal();
-                  final date =
-                      '${start.day.toString().padLeft(2, '0')}/${start.month.toString().padLeft(2, '0')} ${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')}';
-                  final dur = session.duration;
-                  final durStr =
-                      '${dur.inMinutes}m ${(dur.inSeconds % 60)}s';
-
-                  return DropdownMenuItem<String>(
-                    value: session.id,
-                    child: Text(
-                      '$date ($durStr · ${session.movementCount} mov)',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w500,
-                          ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  );
-                }).toList(),
-                onChanged: onSelected,
-              ),
+              ],
             ),
           ),
+          Icon(Icons.chevron_right, color: theme.colorScheme.onSurfaceVariant),
         ],
       ),
     );
   }
-}
-
-class _ResearchDisclaimerCard extends StatelessWidget {
-  const _ResearchDisclaimerCard();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.grey.shade100,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.shade300),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            Icons.info_outline,
-            size: 18,
-            color: Colors.grey.shade700,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Research Prototype: Telemetry data and kinematics metrics are computed for '
-              'biomechanical monitoring purposes only. This system does not provide medical diagnoses, '
-              'RSI evaluations, or clinical risk determinations.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.grey.shade700,
-                    fontSize: 11,
-                    height: 1.3,
-                  ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Fallback dummy repository for when null is passed to [AnalyticsPage].
-class _DummyRepository implements MonitoringSessionRepository {
-  @override
-  void addListener(VoidCallback listener) {}
-
-  @override
-  void removeListener(VoidCallback listener) {}
-
-  @override
-  Future<void> deleteSession(String id) async {}
-
-  @override
-  Future<MonitoringSession?> getSessionById(String id) async => null;
-
-  @override
-  Future<List<MonitoringSession>> getSessions() async => const [];
-
-  @override
-  Future<List<SensorReading>> getSensorReadings(String sessionId) async => const [];
-
-  @override
-  Future<void> saveSensorReadings(String sessionId, List<SensorReading> readings) async {}
-
-  @override
-  Future<void> saveSession(MonitoringSession session, {List<SensorReading>? readings}) async {}
 }

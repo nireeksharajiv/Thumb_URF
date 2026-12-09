@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thumb_biomech_monitor_glove/application/thumb_biomech_app.dart';
 
@@ -30,66 +31,67 @@ void main() {
     );
   });
 
+  Future<void> tapTab(WidgetTester tester, String label) async {
+    await tester.tap(find.descendant(
+      of: find.byType(NavigationBar),
+      matching: find.text(label),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
   testWidgets('reaches every primary navigation section', (tester) async {
     await tester.pumpWidget(const ThumbBiomechApp(initialDemoMode: true));
     await pumpApp(tester);
 
     // ── Monitor ──────────────────────────────────────────────────────────────
-    await tester.tap(find.text('Monitor'));
-    await tester.pump();
+    await tapTab(tester, 'Monitor');
     expect(find.text('Live Monitoring'), findsOneWidget);
 
-    // ── Connect (previously "Device") ────────────────────────────────────────
-    await tester.tap(find.text('Connect'));
-    await tester.pump();
-    expect(find.text('No device connected'), findsOneWidget);
+    // ── Sessions ─────────────────────────────────────────────────────────────
+    await tapTab(tester, 'Sessions');
+    expect(find.text('No completed sessions yet'), findsOneWidget);
 
-    // ── Settings (now a primary tab, no longer buried in More) ───────────────
-    await tester.tap(find.text('Settings'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    // ── Analytics ────────────────────────────────────────────────────────────
+    await tapTab(tester, 'Analytics');
+    expect(find.text('No Analytics Available'), findsOneWidget);
+
+    // ── Settings ─────────────────────────────────────────────────────────────
+    await tapTab(tester, 'Settings');
     expect(find.text('Monitoring preferences'), findsOneWidget);
 
     // ── Home ─────────────────────────────────────────────────────────────────
-    await tester.tap(find.text('Home'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tapTab(tester, 'Home');
     expect(find.textContaining('Hello,'), findsOneWidget);
   });
 
-  testWidgets('secondary research sections reachable via Home quick-access', (tester) async {
+  testWidgets('device connection and research pages reachable from Home', (tester) async {
     await tester.pumpWidget(const ThumbBiomechApp(initialDemoMode: true));
     await pumpApp(tester);
 
-    // The Research quick-access cards may be below the fold in the 800x600
-    // test viewport, so scroll to them before tapping.
-    final sessionsFinder = find.text('Sessions');
-    await tester.ensureVisible(sessionsFinder);
-    await tester.tap(sessionsFinder);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    Future<void> tapKey(String key) async {
+      final finder = find.byKey(Key(key));
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    // Device connection (no longer a bottom-navigation tab).
+    await tapKey('home_device_button');
+    expect(find.text('Not connected'), findsOneWidget);
+    expect(find.byKey(const Key('secondary_back_button')), findsOneWidget);
+
+    await tapTab(tester, 'Home');
+    await tapKey('home_quick_sessions');
     expect(find.text('No completed sessions yet'), findsOneWidget);
 
-    // Navigate back to Home, scroll to Analytics, tap.
-    await tester.tap(find.text('Home'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    final analyticsFinder = find.text('Analytics');
-    await tester.ensureVisible(analyticsFinder);
-    await tester.tap(analyticsFinder);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tapTab(tester, 'Home');
+    await tapKey('home_quick_analytics');
     expect(find.text('No Analytics Available'), findsOneWidget);
 
-    // Navigate back to Home, scroll to Recommendations, tap.
-    await tester.tap(find.text('Home'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    final recsFinder = find.text('Recommendations');
-    await tester.ensureVisible(recsFinder);
-    await tester.tap(recsFinder);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tapTab(tester, 'Home');
+    await tapKey('home_quick_recommendations');
     expect(find.text('No Recommendations Available'), findsOneWidget);
   });
 }

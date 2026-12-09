@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/theme/app_theme.dart';
+
 import '../../domain/models/session_analytics.dart';
 
 /// Card widget displaying biomechanical joint metrics for IP and MCP joints:
@@ -46,7 +48,7 @@ class JointMetricsCard extends StatelessWidget {
                 min: analytics.minimumIpAngle,
                 max: analytics.maximumIpAngle,
                 excursion: analytics.ipAngleExcursion,
-                accentColor: const Color(0xFF0B5D5E),
+                accentColor: Theme.of(context).colorScheme.primary,
               ),
 
               const Padding(
@@ -61,7 +63,9 @@ class JointMetricsCard extends StatelessWidget {
                 min: analytics.minimumMcpAngle,
                 max: analytics.maximumMcpAngle,
                 excursion: analytics.mcpAngleExcursion,
-                accentColor: const Color(0xFF1E88E5),
+                accentColor: Theme.of(context).brightness == Brightness.dark
+                    ? AppColors.darkAccentText
+                    : AppColors.accentText,
               ),
             ],
           ),
@@ -81,9 +85,10 @@ class _JointSection extends StatelessWidget {
 
   final String title;
   final double avg;
-  final double min;
+  // Null when no readings exist: shown as unavailable, not estimated.
+  final double? min;
   final double max;
-  final double excursion;
+  final double? excursion;
   final Color accentColor;
 
   @override
@@ -122,7 +127,7 @@ class _JointSection extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: 'Minimum',
-                  value: '${min.toStringAsFixed(1)}°',
+                  value: min == null ? '—' : '${min!.toStringAsFixed(1)}°',
                 ),
               ),
               const SizedBox(width: 8),
@@ -136,7 +141,9 @@ class _JointSection extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: 'Excursion',
-                  value: '${excursion.toStringAsFixed(1)}°',
+                  value: excursion == null
+                      ? '—'
+                      : '${excursion!.toStringAsFixed(1)}°',
                   highlight: true,
                   highlightColor: accentColor,
                 ),

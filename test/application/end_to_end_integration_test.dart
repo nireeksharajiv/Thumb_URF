@@ -201,11 +201,13 @@ void main() {
       final localRepo = LocalMonitoringSessionRepository(isInitialized: true);
       final t0 = DateTime.utc(2026, 9, 10, 10, 0, 0);
 
-      // Create a 10-second session with readings between 3.0 N and 5.0 N
+      // Create a 10-second session with readings between 3.0 N and 5.0 N.
+      // Readings are 100 ms apart: since Milestone 5.0, intervals longer than
+      // the 500 ms maximum gap are excluded from exposure integration.
       final readings = List.generate(
-        10,
+        100,
         (i) => _createReading(
-          timestamp: t0.add(Duration(seconds: i)),
+          timestamp: t0.add(Duration(milliseconds: i * 100)),
           force: 3.5, // Above default 2.5 N, but below configured 4.0 N!
           angularVelocity: 45.0, // Above default 40.0 °/s, but below configured 60.0 °/s!
         ),

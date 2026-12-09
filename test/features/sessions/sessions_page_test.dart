@@ -137,8 +137,8 @@ void main() {
 
     // Sync All button in header
     expect(find.byKey(const Key('sync_all_button')), findsOneWidget);
-    // Initial state before sync is "Local only"
-    expect(find.text('Local only'), findsOneWidget);
+    // Signed-in user, not yet uploaded: shown as waiting to sync.
+    expect(find.text('Pending sync'), findsOneWidget);
 
     syncService.dispose();
     cloud.dispose();
@@ -201,8 +201,8 @@ void main() {
       syncService: syncService,
     )));
 
-    // Initially shows "Local only" badge
-    expect(find.text('Local only'), findsOneWidget);
+    // Initially shows the signed-in "Pending sync" badge
+    expect(find.text('Pending sync'), findsOneWidget);
     expect(find.text('Synced'), findsNothing);
 
     // Synchronize session
@@ -214,7 +214,7 @@ void main() {
 
     // Badge updates to "Synced"
     expect(find.text('Synced'), findsOneWidget);
-    expect(find.text('Local only'), findsNothing);
+    expect(find.text('Pending sync'), findsNothing);
 
     syncService.dispose();
     cloud.dispose();

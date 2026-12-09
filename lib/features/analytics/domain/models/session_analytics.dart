@@ -16,19 +16,20 @@ class SessionAnalytics {
     required this.movementCount,
     required this.movementsPerMinute,
     required this.averageIpAngle,
-    required this.minimumIpAngle,
+    this.minimumIpAngle,
     required this.maximumIpAngle,
-    required this.ipAngleExcursion,
+    this.ipAngleExcursion,
     required this.averageMcpAngle,
-    required this.minimumMcpAngle,
+    this.minimumMcpAngle,
     required this.maximumMcpAngle,
-    required this.mcpAngleExcursion,
+    this.mcpAngleExcursion,
     required this.averageForce,
     required this.peakForce,
     required this.averageAngularVelocity,
-    required this.peakAngularVelocity,
+    this.peakAngularVelocity,
     required this.averageMotionMagnitude,
-    required this.peakMotionMagnitude,
+    this.peakMotionMagnitude,
+    this.pausedDuration = Duration.zero,
   });
 
   /// Factory constructor for empty/zero-data sessions.
@@ -52,19 +53,19 @@ class SessionAnalytics {
       movementCount: movementCount,
       movementsPerMinute: 0.0,
       averageIpAngle: 0.0,
-      minimumIpAngle: 0.0,
+      minimumIpAngle: null,
       maximumIpAngle: 0.0,
-      ipAngleExcursion: 0.0,
+      ipAngleExcursion: null,
       averageMcpAngle: 0.0,
-      minimumMcpAngle: 0.0,
+      minimumMcpAngle: null,
       maximumMcpAngle: 0.0,
-      mcpAngleExcursion: 0.0,
+      mcpAngleExcursion: null,
       averageForce: 0.0,
       peakForce: 0.0,
       averageAngularVelocity: 0.0,
-      peakAngularVelocity: 0.0,
+      peakAngularVelocity: null,
       averageMotionMagnitude: 0.0,
-      peakMotionMagnitude: 0.0,
+      peakMotionMagnitude: null,
     );
   }
 
@@ -78,15 +79,15 @@ class SessionAnalytics {
 
   // Interphalangeal (IP) Joint Metrics
   final double averageIpAngle;
-  final double minimumIpAngle;
+  final double? minimumIpAngle;
   final double maximumIpAngle;
-  final double ipAngleExcursion;
+  final double? ipAngleExcursion;
 
   // Metacarpophalangeal (MCP) Joint Metrics
   final double averageMcpAngle;
-  final double minimumMcpAngle;
+  final double? minimumMcpAngle;
   final double maximumMcpAngle;
-  final double mcpAngleExcursion;
+  final double? mcpAngleExcursion;
 
   // Thumb-tip Force Metrics (N)
   final double averageForce;
@@ -94,14 +95,30 @@ class SessionAnalytics {
 
   // Angular Velocity Metrics (°/s)
   final double averageAngularVelocity;
-  final double peakAngularVelocity;
+  final double? peakAngularVelocity;
 
   // Motion Magnitude Metrics
   final double averageMotionMagnitude;
-  final double peakMotionMagnitude;
+  final double? peakMotionMagnitude;
+
+  /// Paused time inside the session (zero for legacy sessions without
+  /// pause records). [duration] is active monitoring time.
+  final Duration pausedDuration;
 
   /// Whether raw sensor samples were available to compute these analytics.
+  ///
+  /// Minimums, excursions and peak angular velocity / motion magnitude can
+  /// only be measured from samples; they are `null` (unavailable) when there
+  /// are no readings, never estimated from session averages.
   bool get hasReadings => sampleCount > 0;
+
+  static bool _close(double? a, double? b) {
+    if (a == null || b == null) return a == b;
+    return (a - b).abs() < 1e-6;
+  }
+
+  static String _fmt(double? v, int digits) =>
+      v == null ? 'n/a' : v.toStringAsFixed(digits);
 
   Map<String, Object> toJson() => {
         'sessionId': sessionId,
@@ -112,19 +129,20 @@ class SessionAnalytics {
         'movementCount': movementCount,
         'movementsPerMinute': movementsPerMinute,
         'averageIpAngle': averageIpAngle,
-        'minimumIpAngle': minimumIpAngle,
+        'minimumIpAngle': ?minimumIpAngle,
         'maximumIpAngle': maximumIpAngle,
-        'ipAngleExcursion': ipAngleExcursion,
+        'ipAngleExcursion': ?ipAngleExcursion,
         'averageMcpAngle': averageMcpAngle,
-        'minimumMcpAngle': minimumMcpAngle,
+        'minimumMcpAngle': ?minimumMcpAngle,
         'maximumMcpAngle': maximumMcpAngle,
-        'mcpAngleExcursion': mcpAngleExcursion,
+        'mcpAngleExcursion': ?mcpAngleExcursion,
         'averageForce': averageForce,
         'peakForce': peakForce,
         'averageAngularVelocity': averageAngularVelocity,
-        'peakAngularVelocity': peakAngularVelocity,
+        'peakAngularVelocity': ?peakAngularVelocity,
         'averageMotionMagnitude': averageMotionMagnitude,
-        'peakMotionMagnitude': peakMotionMagnitude,
+        'peakMotionMagnitude': ?peakMotionMagnitude,
+        'pausedDurationMs': pausedDuration.inMilliseconds,
       };
 
   factory SessionAnalytics.fromJson(Map<String, Object?> json) {
@@ -132,6 +150,11 @@ class SessionAnalytics {
       final v = json[key];
       if (v is num) return v.toDouble();
       throw FormatException('Expected numeric value for "$key".');
+    }
+
+    double? readOptional(String key) {
+      final v = json[key];
+      return v is num ? v.toDouble() : null;
     }
 
     int readInt(String key) {
@@ -155,19 +178,22 @@ class SessionAnalytics {
       movementCount: readInt('movementCount'),
       movementsPerMinute: readNum('movementsPerMinute'),
       averageIpAngle: readNum('averageIpAngle'),
-      minimumIpAngle: readNum('minimumIpAngle'),
+      minimumIpAngle: readOptional('minimumIpAngle'),
       maximumIpAngle: readNum('maximumIpAngle'),
-      ipAngleExcursion: readNum('ipAngleExcursion'),
+      ipAngleExcursion: readOptional('ipAngleExcursion'),
       averageMcpAngle: readNum('averageMcpAngle'),
-      minimumMcpAngle: readNum('minimumMcpAngle'),
+      minimumMcpAngle: readOptional('minimumMcpAngle'),
       maximumMcpAngle: readNum('maximumMcpAngle'),
-      mcpAngleExcursion: readNum('mcpAngleExcursion'),
+      mcpAngleExcursion: readOptional('mcpAngleExcursion'),
       averageForce: readNum('averageForce'),
       peakForce: readNum('peakForce'),
       averageAngularVelocity: readNum('averageAngularVelocity'),
-      peakAngularVelocity: readNum('peakAngularVelocity'),
+      peakAngularVelocity: readOptional('peakAngularVelocity'),
       averageMotionMagnitude: readNum('averageMotionMagnitude'),
-      peakMotionMagnitude: readNum('peakMotionMagnitude'),
+      peakMotionMagnitude: readOptional('peakMotionMagnitude'),
+      pausedDuration: Duration(
+        milliseconds: (json['pausedDurationMs'] as num?)?.toInt() ?? 0,
+      ),
     );
   }
 
@@ -184,19 +210,20 @@ class SessionAnalytics {
           movementCount == other.movementCount &&
           (movementsPerMinute - other.movementsPerMinute).abs() < 1e-6 &&
           (averageIpAngle - other.averageIpAngle).abs() < 1e-6 &&
-          (minimumIpAngle - other.minimumIpAngle).abs() < 1e-6 &&
+          _close(minimumIpAngle, other.minimumIpAngle) &&
           (maximumIpAngle - other.maximumIpAngle).abs() < 1e-6 &&
-          (ipAngleExcursion - other.ipAngleExcursion).abs() < 1e-6 &&
+          _close(ipAngleExcursion, other.ipAngleExcursion) &&
           (averageMcpAngle - other.averageMcpAngle).abs() < 1e-6 &&
-          (minimumMcpAngle - other.minimumMcpAngle).abs() < 1e-6 &&
+          _close(minimumMcpAngle, other.minimumMcpAngle) &&
           (maximumMcpAngle - other.maximumMcpAngle).abs() < 1e-6 &&
-          (mcpAngleExcursion - other.mcpAngleExcursion).abs() < 1e-6 &&
+          _close(mcpAngleExcursion, other.mcpAngleExcursion) &&
           (averageForce - other.averageForce).abs() < 1e-6 &&
           (peakForce - other.peakForce).abs() < 1e-6 &&
           (averageAngularVelocity - other.averageAngularVelocity).abs() < 1e-6 &&
-          (peakAngularVelocity - other.peakAngularVelocity).abs() < 1e-6 &&
+          _close(peakAngularVelocity, other.peakAngularVelocity) &&
           (averageMotionMagnitude - other.averageMotionMagnitude).abs() < 1e-6 &&
-          (peakMotionMagnitude - other.peakMotionMagnitude).abs() < 1e-6;
+          _close(peakMotionMagnitude, other.peakMotionMagnitude) &&
+          pausedDuration == other.pausedDuration;
 
   @override
   int get hashCode => Object.hashAll([
@@ -229,11 +256,11 @@ class SessionAnalytics {
       'samples: $sampleCount, '
       'duration: $duration, '
       'movements: $movementCount (${movementsPerMinute.toStringAsFixed(1)}/min), '
-      'IP: avg=${averageIpAngle.toStringAsFixed(1)}° min=${minimumIpAngle.toStringAsFixed(1)}° '
-      'max=${maximumIpAngle.toStringAsFixed(1)}° exc=${ipAngleExcursion.toStringAsFixed(1)}°, '
-      'MCP: avg=${averageMcpAngle.toStringAsFixed(1)}° min=${minimumMcpAngle.toStringAsFixed(1)}° '
-      'max=${maximumMcpAngle.toStringAsFixed(1)}° exc=${mcpAngleExcursion.toStringAsFixed(1)}°, '
+      'IP: avg=${averageIpAngle.toStringAsFixed(1)}° min=${_fmt(minimumIpAngle, 1)}° '
+      'max=${maximumIpAngle.toStringAsFixed(1)}° exc=${_fmt(ipAngleExcursion, 1)}°, '
+      'MCP: avg=${averageMcpAngle.toStringAsFixed(1)}° min=${_fmt(minimumMcpAngle, 1)}° '
+      'max=${maximumMcpAngle.toStringAsFixed(1)}° exc=${_fmt(mcpAngleExcursion, 1)}°, '
       'Force: avg=${averageForce.toStringAsFixed(2)}N peak=${peakForce.toStringAsFixed(2)}N, '
-      'AngVel: avg=${averageAngularVelocity.toStringAsFixed(1)}°/s peak=${peakAngularVelocity.toStringAsFixed(1)}°/s, '
-      'Motion: avg=${averageMotionMagnitude.toStringAsFixed(2)} peak=${peakMotionMagnitude.toStringAsFixed(2)})';
+      'AngVel: avg=${averageAngularVelocity.toStringAsFixed(1)}°/s peak=${_fmt(peakAngularVelocity, 1)}°/s, '
+      'Motion: avg=${averageMotionMagnitude.toStringAsFixed(2)} peak=${_fmt(peakMotionMagnitude, 2)})';
 }

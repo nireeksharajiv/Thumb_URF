@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'monitoring_session.dart';
 import 'sensor_reading.dart';
 
@@ -22,6 +24,10 @@ abstract final class MonitoringSessionSupabaseMapper {
     'peak_force': session.peakForce,
     'average_angular_velocity': session.averageAngularVelocity,
     'average_motion_magnitude': session.averageMotionMagnitude,
+    // Milestone 5.0 columns (supabase/migrations/002_session_data_integrity.sql).
+    'data_source': session.dataSource.wireName,
+    'active_duration_seconds': session.activeDuration.inSeconds,
+    'pause_intervals': session.pauses?.map((p) => p.toJson()).toList(),
   };
 
   /// Constructs a [MonitoringSession] from a Supabase row map.
@@ -34,10 +40,25 @@ abstract final class MonitoringSessionSupabaseMapper {
       throw const FormatException('Session row missing started_at or ended_at timestamp.');
     }
 
+    final start = DateTime.parse(startedAtRaw).toUtc();
+    final end = DateTime.parse(endedAtRaw).toUtc();
+    var rawPauses = map['pause_intervals'];
+    if (rawPauses is String) {
+      try {
+        rawPauses = jsonDecode(rawPauses);
+      } catch (_) {
+        rawPauses = null;
+      }
+    }
+
     return MonitoringSession(
       id: id,
-      startTime: DateTime.parse(startedAtRaw).toUtc(),
-      endTime: DateTime.parse(endedAtRaw).toUtc(),
+      startTime: start,
+      endTime: end,
+      // Rows written before migration 002 have no data_source and were all
+      // produced by Demo Mode; parse() falls back to demo for them.
+      dataSource: SessionDataSource.parse(map['data_source']),
+      pauses: MonitoringSession.parsePauseList(rawPauses, start, end),
       movementCount: _readInt(map, 'movement_count'),
       averageIpAngle: _readDouble(map, 'average_ip_angle'),
       maximumIpAngle: _readDouble(map, 'max_ip_angle'),

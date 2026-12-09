@@ -109,20 +109,96 @@ class SessionSyncService extends ChangeNotifier {
     }
   }
 
-  /// Synchronizes all local sessions that are not yet marked as [SyncState.synced].
-  Future<int> syncAllUnsynced() async {
-    final sessions = await localRepository.getSessions();
-    int syncedCount = 0;
-
-    for (final s in sessions) {
-      if (getSyncState(s.id) != SyncState.synced) {
-        final result = await syncSession(s.id);
-        if (result.isSynced) syncedCount++;
+  /// Records that [cloudIds] are known to exist in the cloud (e.g. after a
+  /// successful cloud listing), marking them [SyncState.synced].
+  ///
+  /// Sessions currently uploading are left alone, and sessions not listed
+  /// keep their state, so a failed upload stays visible as failed.
+  void markPresentInCloud(Iterable<String> cloudIds) {
+    var changed = false;
+    for (final id in cloudIds) {
+      final current = _syncStates[id];
+      if (current == null ||
+          current.state == SyncState.localOnly ||
+          current.state == SyncState.syncFailed) {
+        _syncStates[id] = SessionSyncInfo(
+          sessionId: id,
+          state: SyncState.synced,
+          syncedAt: current?.syncedAt,
+        );
+        changed = true;
       }
     }
-
-    return syncedCount;
+    if (changed) notifyListeners();
   }
+
+  /// Forgets in-memory sync status for [sessionIds], e.g. after their local
+  /// copies were removed by Clear Cache. Cloud records are not touched.
+  void clearSyncStates(Iterable<String> sessionIds) {
+    var changed = false;
+    for (final id in sessionIds) {
+      changed = _syncStates.remove(id) != null || changed;
+    }
+    if (changed) notifyListeners();
+  }
+
+  bool _isSyncingAll = false;
+
+  /// Whether a [syncAll] batch is currently running.
+  bool get isSyncingAll => _isSyncingAll;
+
+  /// Whether cloud synchronization is possible (a signed-in user exists).
+  bool get canSync => authRepository?.isAuthenticated ?? false;
+
+  /// Synchronizes every local session not yet marked [SyncState.synced] and
+  /// reports how many were attempted, synced and failed.
+  ///
+  /// Concurrent calls are rejected: while a batch is running, a second call
+  /// returns immediately with [SyncAllResult.alreadyRunning] set.
+  Future<SyncAllResult> syncAll() async {
+    if (_isSyncingAll) return const SyncAllResult(alreadyRunning: true);
+    if (!canSync) {
+      return const SyncAllResult(
+        firstError:
+            'Authentication required. Please sign in to sync with Supabase cloud.',
+      );
+    }
+
+    _isSyncingAll = true;
+    notifyListeners();
+    var attempted = 0;
+    var synced = 0;
+    String? firstError;
+    try {
+      final sessions = await localRepository.getSessions();
+      for (final s in sessions) {
+        if (getSyncState(s.id) == SyncState.synced) continue;
+        attempted++;
+        final result = await syncSession(s.id);
+        if (result.isSynced) {
+          synced++;
+        } else {
+          firstError ??= result.errorMessage;
+        }
+      }
+    } catch (e) {
+      firstError ??= 'Unable to read local sessions: $e';
+    } finally {
+      _isSyncingAll = false;
+      notifyListeners();
+    }
+    return SyncAllResult(
+      attempted: attempted,
+      synced: synced,
+      firstError: firstError,
+    );
+  }
+
+  /// Synchronizes all local sessions that are not yet marked as [SyncState.synced].
+  ///
+  /// Returns the number of sessions that synced successfully. Prefer [syncAll]
+  /// when failures need to be reported.
+  Future<int> syncAllUnsynced() async => (await syncAll()).synced;
 
   /// Pulls the authenticated user's sessions from Supabase cloud and merges them
   /// into the local repository if not already present.
@@ -148,8 +224,52 @@ class SessionSyncService extends ChangeNotifier {
 
       notifyListeners();
       return cloudSessions;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('SessionSyncService.pullCloudSessions failed: $e');
       return const [];
     }
+  }
+}
+
+/// Outcome of [SessionSyncService.syncAll].
+@immutable
+class SyncAllResult {
+  const SyncAllResult({
+    this.attempted = 0,
+    this.synced = 0,
+    this.firstError,
+    this.alreadyRunning = false,
+  });
+
+  /// Sessions that needed syncing and were attempted.
+  final int attempted;
+
+  /// Sessions that synced successfully.
+  final int synced;
+
+  /// The first failure message, if any session failed or sync was refused.
+  final String? firstError;
+
+  /// True when the call was ignored because a batch was already running.
+  final bool alreadyRunning;
+
+  int get failed => attempted - synced;
+
+  /// True when nothing failed and the call was not refused.
+  bool get isSuccess => !alreadyRunning && firstError == null && failed == 0;
+
+  /// A short user-facing summary of this result.
+  String get message {
+    if (alreadyRunning) return 'Sync already in progress';
+    if (attempted == 0) {
+      return firstError != null
+          ? 'Sync failed: $firstError'
+          : 'All sessions are already up to date';
+    }
+    if (failed == 0) return 'Synchronized $synced session(s) to cloud';
+    final reason = firstError != null ? ': $firstError' : '';
+    return synced > 0
+        ? 'Synchronized $synced of $attempted session(s). $failed failed$reason'
+        : 'Sync failed for $failed session(s)$reason';
   }
 }

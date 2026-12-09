@@ -18,6 +18,9 @@ class BiomechanicalExposureCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // Reading-derived metrics are unavailable (not zero) without readings.
+    String r(String value) => analysis.hasReadings ? value : '—';
+    final coverage = analysis.dataCoveragePercentage;
 
     return Card(
       child: Padding(
@@ -82,14 +85,14 @@ class BiomechanicalExposureCard extends StatelessWidget {
                 Expanded(
                   child: _ExposureTile(
                     label: 'Avg Movement Duration',
-                    value: _formatDurationSec(analysis.averageMovementDuration),
+                    value: r(_formatDurationSec(analysis.averageMovementDuration)),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: _ExposureTile(
                     label: 'Total Time Moving',
-                    value: _formatDurationSec(analysis.totalTimeMoving),
+                    value: r(_formatDurationSec(analysis.totalTimeMoving)),
                   ),
                 ),
               ],
@@ -100,7 +103,7 @@ class BiomechanicalExposureCard extends StatelessWidget {
                 Expanded(
                   child: _ExposureTile(
                     label: 'Percentage Moving',
-                    value: '${analysis.percentageTimeMoving.toStringAsFixed(1)}%',
+                    value: r('${analysis.percentageTimeMoving.toStringAsFixed(1)}%'),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -127,14 +130,14 @@ class BiomechanicalExposureCard extends StatelessWidget {
                 Expanded(
                   child: _ExposureTile(
                     label: 'IP Angle Excursion',
-                    value: '${analysis.ipAngleExcursion.toStringAsFixed(1)}°',
+                    value: r('${analysis.ipAngleExcursion.toStringAsFixed(1)}°'),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: _ExposureTile(
                     label: 'MCP Angle Excursion',
-                    value: '${analysis.mcpAngleExcursion.toStringAsFixed(1)}°',
+                    value: r('${analysis.mcpAngleExcursion.toStringAsFixed(1)}°'),
                   ),
                 ),
               ],
@@ -145,14 +148,14 @@ class BiomechanicalExposureCard extends StatelessWidget {
                 Expanded(
                   child: _ExposureTile(
                     label: 'Cumulative IP Δ',
-                    value: '${analysis.cumulativeAbsoluteIpAngularChange.toStringAsFixed(1)}°',
+                    value: r('${analysis.cumulativeAbsoluteIpAngularChange.toStringAsFixed(1)}°'),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: _ExposureTile(
                     label: 'Cumulative MCP Δ',
-                    value: '${analysis.cumulativeAbsoluteMcpAngularChange.toStringAsFixed(1)}°',
+                    value: r('${analysis.cumulativeAbsoluteMcpAngularChange.toStringAsFixed(1)}°'),
                   ),
                 ),
               ],
@@ -163,14 +166,14 @@ class BiomechanicalExposureCard extends StatelessWidget {
                 Expanded(
                   child: _ExposureTile(
                     label: 'Avg IP Δ / sample',
-                    value: '${analysis.averageIpAngularChange.toStringAsFixed(2)}°',
+                    value: r('${analysis.averageIpAngularChange.toStringAsFixed(2)}°'),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: _ExposureTile(
                     label: 'Avg MCP Δ / sample',
-                    value: '${analysis.averageMcpAngularChange.toStringAsFixed(2)}°',
+                    value: r('${analysis.averageMcpAngularChange.toStringAsFixed(2)}°'),
                   ),
                 ),
               ],
@@ -204,7 +207,7 @@ class BiomechanicalExposureCard extends StatelessWidget {
             const SizedBox(height: 10),
             _ExposureTile(
               label: 'Cumulative Force Exposure (Integral)',
-              value: '${analysis.cumulativeForceExposure.toStringAsFixed(2)} N·s',
+              value: r('${analysis.cumulativeForceExposure.toStringAsFixed(2)} N·s'),
               highlight: true,
             ),
             const SizedBox(height: 10),
@@ -213,14 +216,14 @@ class BiomechanicalExposureCard extends StatelessWidget {
                 Expanded(
                   child: _ExposureTile(
                     label: 'Force Exceedance Time',
-                    value: _formatDurationSec(analysis.forceThresholdExceedanceDuration),
+                    value: r(_formatDurationSec(analysis.forceThresholdExceedanceDuration)),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: _ExposureTile(
                     label: 'Force Exceedance %',
-                    value: '${analysis.forceThresholdExceedancePercentage.toStringAsFixed(1)}%',
+                    value: r('${analysis.forceThresholdExceedancePercentage.toStringAsFixed(1)}%'),
                   ),
                 ),
               ],
@@ -228,7 +231,7 @@ class BiomechanicalExposureCard extends StatelessWidget {
             const SizedBox(height: 10),
             _ExposureTile(
               label: 'Force Sample Exceedance',
-              value: '${analysis.forceSampleExceedancePercentage.toStringAsFixed(1)}% of samples',
+              value: r('${analysis.forceSampleExceedancePercentage.toStringAsFixed(1)}% of samples'),
             ),
             const Divider(height: 28),
 
@@ -251,7 +254,7 @@ class BiomechanicalExposureCard extends StatelessWidget {
                 Expanded(
                   child: _ExposureTile(
                     label: 'Peak Angular Velocity',
-                    value: '${analysis.peakAngularVelocity.toStringAsFixed(1)} °/s',
+                    value: r('${analysis.peakAngularVelocity.toStringAsFixed(1)} °/s'),
                   ),
                 ),
               ],
@@ -259,7 +262,7 @@ class BiomechanicalExposureCard extends StatelessWidget {
             const SizedBox(height: 10),
             _ExposureTile(
               label: 'Cumulative Angular Velocity Exposure (Integral)',
-              value: '${analysis.cumulativeAngularVelocityExposure.toStringAsFixed(1)}°',
+              value: r('${analysis.cumulativeAngularVelocityExposure.toStringAsFixed(1)}°'),
               highlight: true,
             ),
             const SizedBox(height: 10),
@@ -268,14 +271,14 @@ class BiomechanicalExposureCard extends StatelessWidget {
                 Expanded(
                   child: _ExposureTile(
                     label: 'Motion Exceedance Time',
-                    value: _formatDurationSec(analysis.angularVelocityThresholdExceedanceDuration),
+                    value: r(_formatDurationSec(analysis.angularVelocityThresholdExceedanceDuration)),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: _ExposureTile(
                     label: 'Motion Exceedance %',
-                    value: '${analysis.angularVelocityThresholdExceedancePercentage.toStringAsFixed(1)}%',
+                    value: r('${analysis.angularVelocityThresholdExceedancePercentage.toStringAsFixed(1)}%'),
                   ),
                 ),
               ],
@@ -283,8 +286,45 @@ class BiomechanicalExposureCard extends StatelessWidget {
             const SizedBox(height: 10),
             _ExposureTile(
               label: 'Motion Sample Exceedance',
-              value: '${analysis.angularVelocitySampleExceedancePercentage.toStringAsFixed(1)}% of samples',
+              value: r('${analysis.angularVelocitySampleExceedancePercentage.toStringAsFixed(1)}% of samples'),
             ),
+            const Divider(height: 28),
+            _SubHeader(
+              title: 'Data Coverage',
+              icon: Icons.fact_check_outlined,
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: _ExposureTile(
+                    key: const Key('biomech_data_coverage'),
+                    label: 'Covered by Valid Readings',
+                    value: coverage == null
+                        ? '—'
+                        : '${coverage.toStringAsFixed(1)}%',
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _ExposureTile(
+                    key: const Key('biomech_data_gaps'),
+                    label: 'Excluded Data Gaps',
+                    value: analysis.hasReadings
+                        ? '${analysis.excludedGapCount} '
+                            '(${_formatDurationSec(analysis.excludedGapDuration)})'
+                        : '—',
+                  ),
+                ),
+              ],
+            ),
+            if (analysis.pausedDuration > Duration.zero) ...[
+              const SizedBox(height: 10),
+              _ExposureTile(
+                label: 'Paused (excluded)',
+                value: _formatDurationSec(analysis.pausedDuration),
+              ),
+            ],
           ],
         ),
       ),
@@ -357,6 +397,7 @@ class _SubHeader extends StatelessWidget {
 
 class _ExposureTile extends StatelessWidget {
   const _ExposureTile({
+    super.key,
     required this.label,
     required this.value,
     this.highlight = false,

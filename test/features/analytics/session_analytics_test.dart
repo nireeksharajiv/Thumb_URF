@@ -76,19 +76,19 @@ void main() {
       expect(empty.movementCount, 2);
       expect(empty.movementsPerMinute, 0.0);
       expect(empty.averageIpAngle, 0.0);
-      expect(empty.minimumIpAngle, 0.0);
+      expect(empty.minimumIpAngle, isNull); // Milestone 5.0: unavailable, not 0
       expect(empty.maximumIpAngle, 0.0);
-      expect(empty.ipAngleExcursion, 0.0);
+      expect(empty.ipAngleExcursion, isNull); // Milestone 5.0: unavailable, not 0
       expect(empty.averageMcpAngle, 0.0);
-      expect(empty.minimumMcpAngle, 0.0);
+      expect(empty.minimumMcpAngle, isNull); // Milestone 5.0: unavailable, not 0
       expect(empty.maximumMcpAngle, 0.0);
-      expect(empty.mcpAngleExcursion, 0.0);
+      expect(empty.mcpAngleExcursion, isNull); // Milestone 5.0: unavailable, not 0
       expect(empty.averageForce, 0.0);
       expect(empty.peakForce, 0.0);
       expect(empty.averageAngularVelocity, 0.0);
-      expect(empty.peakAngularVelocity, 0.0);
+      expect(empty.peakAngularVelocity, isNull); // Milestone 5.0: unavailable, not 0
       expect(empty.averageMotionMagnitude, 0.0);
-      expect(empty.peakMotionMagnitude, 0.0);
+      expect(empty.peakMotionMagnitude, isNull); // Milestone 5.0: unavailable, not 0
     });
 
     test('2. SessionAnalytics serializes to and from JSON faithfully', () {
@@ -278,19 +278,19 @@ void main() {
       expect(analytics.movementCount, 0);
       expect(analytics.movementsPerMinute, 0.0);
       expect(analytics.averageIpAngle, 0.0);
-      expect(analytics.minimumIpAngle, 0.0);
+      expect(analytics.minimumIpAngle, isNull); // Milestone 5.0: unavailable, not 0
       expect(analytics.maximumIpAngle, 0.0);
-      expect(analytics.ipAngleExcursion, 0.0);
+      expect(analytics.ipAngleExcursion, isNull); // Milestone 5.0: unavailable, not 0
       expect(analytics.averageMcpAngle, 0.0);
-      expect(analytics.minimumMcpAngle, 0.0);
+      expect(analytics.minimumMcpAngle, isNull); // Milestone 5.0: unavailable, not 0
       expect(analytics.maximumMcpAngle, 0.0);
-      expect(analytics.mcpAngleExcursion, 0.0);
+      expect(analytics.mcpAngleExcursion, isNull); // Milestone 5.0: unavailable, not 0
       expect(analytics.averageForce, 0.0);
       expect(analytics.peakForce, 0.0);
       expect(analytics.averageAngularVelocity, 0.0);
-      expect(analytics.peakAngularVelocity, 0.0);
+      expect(analytics.peakAngularVelocity, isNull); // Milestone 5.0: unavailable, not 0
       expect(analytics.averageMotionMagnitude, 0.0);
-      expect(analytics.peakMotionMagnitude, 0.0);
+      expect(analytics.peakMotionMagnitude, isNull); // Milestone 5.0: unavailable, not 0
     });
 
     test('7. Empty readings with existing session summary falls back safely to session metadata', () {

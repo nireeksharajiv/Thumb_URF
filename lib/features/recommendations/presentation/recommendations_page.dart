@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/models/monitoring_session.dart';
-import '../../../core/models/sensor_reading.dart';
 import '../../../core/services/local_monitoring_session_repository.dart';
 import '../../../core/services/monitoring_session_repository.dart';
+import '../../../core/widgets/data_source_notice.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/app_ui.dart';
+import '../../../core/widgets/empty_state_view.dart';
+import '../../../core/widgets/research_notice.dart';
+import '../../../core/widgets/session_selector.dart';
 import '../../analytics/application/biomechanical_analysis_service.dart';
 import '../../analytics/domain/models/biomechanical_analysis.dart';
 import '../../settings/application/settings_service.dart';
@@ -24,10 +29,18 @@ class RecommendationsPage extends StatefulWidget {
     this.recommendationService,
     this.biomechanicalAnalysisService,
     this.settingsService,
+    this.initialSessionId,
+    this.onStartMonitoring,
     super.key,
   });
 
   final MonitoringSessionRepository? repository;
+
+  /// Session to select first, e.g. when opened from session details.
+  final String? initialSessionId;
+
+  /// Navigates to the Monitor tab (used by the empty state).
+  final VoidCallback? onStartMonitoring;
   final RecommendationService? recommendationService;
   final BiomechanicalAnalysisService? biomechanicalAnalysisService;
   final SettingsService? settingsService;
@@ -44,15 +57,20 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
   String? _selectedSessionId;
   List<ResearchRecommendation> _recommendations = [];
   bool _isLoading = true;
+  String? _sessionsError;
+  bool _isLoadingRecommendations = false;
+  bool _hasLoadedRecommendations = false;
+  String? _recommendationsError;
 
   @override
   void initState() {
     super.initState();
+    _selectedSessionId = widget.initialSessionId;
     _recommendationService = widget.recommendationService ?? const RecommendationService();
     _biomechService = widget.biomechanicalAnalysisService ??
-        (widget.repository != null
-            ? BiomechanicalAnalysisService(widget.repository!)
-            : BiomechanicalAnalysisService(_DummyRepository()));
+        BiomechanicalAnalysisService(
+          widget.repository ?? const EmptyMonitoringSessionRepository(),
+        );
 
     _syncFromLocalCache();
     widget.repository?.addListener(_onRepositoryChanged);
@@ -78,10 +96,8 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
 
   @override
   void dispose() {
-    try {
-      widget.repository?.removeListener(_onRepositoryChanged);
-      widget.settingsService?.removeListener(_onSettingsChanged);
-    } catch (_) {}
+    widget.repository?.removeListener(_onRepositoryChanged);
+    widget.settingsService?.removeListener(_onSettingsChanged);
     super.dispose();
   }
 
@@ -95,7 +111,9 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
     final repo = widget.repository;
     if (repo is LocalMonitoringSessionRepository) {
       _sessions = repo.sessions.reversed.toList();
-      if (_sessions.isNotEmpty && _selectedSessionId == null) {
+      if (_sessions.isNotEmpty &&
+          (_selectedSessionId == null ||
+              !_sessions.any((s) => s.id == _selectedSessionId))) {
         _selectedSessionId = _sessions.first.id;
       }
       _isLoading = false;
@@ -125,6 +143,7 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
       setState(() {
         _sessions = fetched;
         _isLoading = false;
+        _sessionsError = null;
         if (_sessions.isNotEmpty) {
           if (_selectedSessionId == null ||
               !_sessions.any((s) => s.id == _selectedSessionId)) {
@@ -139,12 +158,32 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
       if (_selectedSessionId != null) {
         await _loadRecommendationsForSession(_selectedSessionId!);
       }
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
+    } catch (e) {
+      debugPrint('RecommendationsPage: failed to load sessions: $e');
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _sessionsError = 'Unable to load sessions. $e';
+        });
+      }
     }
   }
 
+  Future<void> _retrySessions() async {
+    setState(() {
+      _isLoading = true;
+      _sessionsError = null;
+    });
+    await _loadSessionsAsync();
+  }
+
   Future<void> _loadRecommendationsForSession(String sessionId) async {
+    if (mounted) {
+      setState(() {
+        _isLoadingRecommendations = true;
+        _recommendationsError = null;
+      });
+    }
     try {
       final settings = widget.settingsService?.settings;
       final biomechConfig = settings != null
@@ -165,14 +204,31 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
       if (mounted && _selectedSessionId == sessionId) {
         setState(() {
           _recommendations = recs;
+          _isLoadingRecommendations = false;
+          _hasLoadedRecommendations = true;
         });
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('RecommendationsPage: failed to generate recommendations: $e');
+      if (mounted && _selectedSessionId == sessionId) {
+        setState(() {
+          _recommendations = [];
+          _isLoadingRecommendations = false;
+          _recommendationsError =
+              'Recommendations could not be generated for this session. $e';
+        });
+      }
+    }
   }
 
   void _onSelectSession(String? newId) {
     if (newId == null || newId == _selectedSessionId) return;
-    setState(() => _selectedSessionId = newId);
+    setState(() {
+      _selectedSessionId = newId;
+      // Never show the previous session's recommendations under a new selection.
+      _recommendations = [];
+      _hasLoadedRecommendations = false;
+    });
     _loadRecommendationsForSession(newId);
   }
 
@@ -184,40 +240,36 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
       );
     }
 
+    if (_sessionsError != null && _sessions.isEmpty) {
+      return Scaffold(
+        body: EmptyStateView(
+          heading: 'Recommendations',
+          subheading: 'Research-oriented ergonomic observations & pacing suggestions',
+          icon: Icons.cloud_off_outlined,
+          title: 'Sessions could not be loaded',
+          message: _sessionsError!,
+          isError: true,
+          actionLabel: 'Retry',
+          actionIcon: Icons.refresh,
+          actionKey: const Key('recommendations_retry_button'),
+          onAction: _retrySessions,
+        ),
+      );
+    }
+
     if (widget.repository == null || _sessions.isEmpty) {
       return Scaffold(
-        body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.lightbulb_outline,
-                    size: 64,
-                    color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.6),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'No Recommendations Available',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Record a monitoring session on the Monitor tab to view research-grade biomechanical observations and ergonomic suggestions.',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Colors.grey.shade600,
-                        ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-          ),
+        body: EmptyStateView(
+          heading: 'Recommendations',
+          subheading: 'Research-oriented ergonomic observations & pacing suggestions',
+          icon: Icons.lightbulb_outline,
+          title: 'No Recommendations Available',
+          message:
+              'Record a monitoring session on the Monitor tab to view research-grade biomechanical observations and ergonomic suggestions.',
+          actionLabel: 'Start Monitoring',
+          actionIcon: Icons.play_arrow,
+          actionKey: const Key('recommendations_start_monitoring_button'),
+          onAction: widget.onStartMonitoring,
         ),
       );
     }
@@ -232,36 +284,48 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
         child: RefreshIndicator(
           onRefresh: _loadSessionsAsync,
           child: SingleChildScrollView(
+            key: const PageStorageKey<String>('recommendations_scroll'),
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+            padding: AppSpacing.pagePadding,
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // 1. Header
-                Text(
-                  'Recommendations',
-                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                const PageHeader(
+                  title: 'Recommendations',
+                  subtitle:
+                      'Research-oriented ergonomic observations & pacing suggestions',
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  'Research-oriented ergonomic observations & pacing suggestions',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 16),
 
                 // 2. Non-Diagnostic Research Disclaimer
-                const _ResearchDisclaimerBanner(),
+                const ResearchNotice(
+                  message:
+                      'Research-oriented recommendations based on observed biomechanical telemetry. '
+                      'These are not medical advice, diagnosis, or clinical recommendations.',
+                ),
                 const SizedBox(height: 16),
 
                 // 3. Session Selector
-                _SessionSelectorCard(
+                SessionSelector(
                   sessions: _sessions,
                   selectedSessionId: selectedSession.id,
                   onSelected: _onSelectSession,
                 ),
+                const SizedBox(height: 12),
+                DataSourceNotice(
+                  key: const Key('recommendations_data_source_notice'),
+                  session: selectedSession,
+                  subject: 'recommendations',
+                ),
                 const SizedBox(height: 18),
+
+                if (_sessionsError != null) ...[
+                  InlineErrorBanner(
+                    message: 'Showing saved sessions. $_sessionsError',
+                    onRetry: _retrySessions,
+                  ),
+                  const SizedBox(height: 12),
+                ],
 
                 // 4. Recommendation Count & Header
                 Row(
@@ -275,27 +339,28 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
                             color: Theme.of(context).colorScheme.primary,
                           ),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        '${_recommendations.length} Available',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: Theme.of(context).colorScheme.onPrimaryContainer,
-                        ),
-                      ),
+                    StatusPill(
+                      label: '${_recommendations.length} Available',
+                      tone: AppTone.primary,
                     ),
                   ],
                 ),
                 const SizedBox(height: 12),
 
                 // 5. Recommendations List or Empty State
-                if (_recommendations.isEmpty)
+                if (_recommendationsError != null)
+                  InlineErrorBanner(
+                    key: const Key('recommendations_error_banner'),
+                    message: _recommendationsError!,
+                    onRetry: () =>
+                        _loadRecommendationsForSession(selectedSession.id),
+                  )
+                else if (_isLoadingRecommendations || !_hasLoadedRecommendations)
+                  const Padding(
+                    padding: EdgeInsets.all(32),
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (_recommendations.isEmpty)
                   _EmptySessionRecommendationsBox()
                 else
                   ..._recommendations.map(
@@ -321,22 +386,10 @@ class _RecommendationCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final (priorityColor, priorityBg, priorityLabel) = switch (recommendation.priority) {
-      RecommendationPriority.elevated => (
-          const Color(0xFFBE123C),
-          const Color(0xFFFFE4E6),
-          'Elevated Priority',
-        ),
-      RecommendationPriority.moderate => (
-          const Color(0xFFB45309),
-          const Color(0xFFFEF3C7),
-          'Moderate Attention',
-        ),
-      RecommendationPriority.informational => (
-          const Color(0xFF0F766E),
-          const Color(0xFFCCFBF1),
-          'Informational',
-        ),
+    final (tone, priorityLabel) = switch (recommendation.priority) {
+      RecommendationPriority.elevated => (AppTone.error, 'Elevated Priority'),
+      RecommendationPriority.moderate => (AppTone.warning, 'Moderate Attention'),
+      RecommendationPriority.informational => (AppTone.accent, 'Informational'),
     };
 
     final categoryIcon = switch (recommendation.category) {
@@ -346,147 +399,92 @@ class _RecommendationCard extends StatelessWidget {
       RecommendationCategory.motionIntensity => Icons.speed_outlined,
       RecommendationCategory.general => Icons.tune_outlined,
     };
+    final muted = theme.colorScheme.onSurfaceVariant;
 
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: Color(0xFFE2E8F0)),
-      ),
-      color: Colors.white,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Category & Priority Badges Row
-            Row(
-              children: [
-                Icon(categoryIcon, size: 16, color: theme.colorScheme.primary),
-                const SizedBox(width: 6),
-                Text(
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Category & Priority Badges Row
+          Row(
+            children: [
+              IconBadge(icon: categoryIcon, size: 32, tone: AppTone.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
                   recommendation.category.displayName,
                   style: theme.textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
                     color: theme.colorScheme.primary,
                   ),
                 ),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: priorityBg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: priorityColor.withValues(alpha: 0.3)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: priorityColor,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        priorityLabel,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: priorityColor,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-
-            // Title
-            Text(
-              recommendation.title,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: const Color(0xFF0F172A),
               ),
-            ),
-            const SizedBox(height: 6),
+              StatusPill(label: priorityLabel, tone: tone, showDot: true),
+            ],
+          ),
+          AppSpacing.gapSm,
 
-            // Description / Ergonomic Pacing Suggestion
-            Text(
-              recommendation.description,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: const Color(0xFF334155),
-                height: 1.4,
-              ),
-            ),
-            const SizedBox(height: 12),
+          // Title
+          Text(recommendation.title, style: theme.textTheme.titleSmall),
+          const SizedBox(height: 6),
 
-            // Telemetry Driver Box
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF8FAFC),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.analytics_outlined,
-                        size: 15,
-                        color: Color(0xFF64748B),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          recommendation.evidence,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: Color(0xFF475569),
-                            height: 1.3,
-                          ),
+          // Description / Ergonomic Pacing Suggestion
+          Text(
+            recommendation.description,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurface,
+              height: 1.45,
+            ),
+          ),
+          AppSpacing.gapSm,
+
+          // Telemetry Driver Box
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainer,
+              borderRadius: AppRadius.medium,
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.analytics_outlined, size: 15, color: muted),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        recommendation.evidence,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 11.5,
+                          height: 1.3,
                         ),
                       ),
-                    ],
-                  ),
-                  if (recommendation.metricValue != null &&
-                      recommendation.referenceValue != null) ...[
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Observed: ${recommendation.metricValue!.toStringAsFixed(1)} ${recommendation.unit ?? ""}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF1E293B),
-                          ),
-                        ),
-                        Text(
-                          'Reference: ${recommendation.referenceValue!.toStringAsFixed(1)} ${recommendation.unit ?? ""}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Color(0xFF64748B),
-                          ),
-                        ),
-                      ],
                     ),
                   ],
+                ),
+                if (recommendation.metricValue != null &&
+                    recommendation.referenceValue != null) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Observed: ${recommendation.metricValue!.toStringAsFixed(1)} ${recommendation.unit ?? ""}',
+                        style: theme.textTheme.labelMedium?.copyWith(fontSize: 11),
+                      ),
+                      Text(
+                        'Reference: ${recommendation.referenceValue!.toStringAsFixed(1)} ${recommendation.unit ?? ""}',
+                        style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
+                      ),
+                    ],
+                  ),
                 ],
-              ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -495,173 +493,26 @@ class _RecommendationCard extends StatelessWidget {
 class _EmptySessionRecommendationsBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-      ),
+    final theme = Theme.of(context);
+    return AppCard(
+      padding: const EdgeInsets.all(AppSpacing.xl),
       child: Column(
         children: [
-          Icon(
-            Icons.check_circle_outline,
-            size: 36,
-            color: Colors.grey.shade400,
-          ),
-          const SizedBox(height: 10),
+          const IconBadge(icon: Icons.check_circle_outline, tone: AppTone.neutral),
+          AppSpacing.gapSm,
           Text(
             'No research recommendations are available for this session yet.',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: Colors.grey.shade700,
-                ),
+            style: theme.textTheme.titleSmall,
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 4),
           Text(
             'This session contains no recorded sensor samples or active movements.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Colors.grey.shade500,
-                ),
+            style: theme.textTheme.bodySmall,
             textAlign: TextAlign.center,
           ),
         ],
       ),
     );
   }
-}
-
-class _ResearchDisclaimerBanner extends StatelessWidget {
-  const _ResearchDisclaimerBanner();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFFBEB),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFFDE68A)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Icon(
-            Icons.shield_outlined,
-            size: 16,
-            color: Color(0xFFB45309),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Research-oriented recommendations based on observed biomechanical telemetry. '
-              'These are not medical advice, diagnosis, or clinical recommendations.',
-              style: TextStyle(
-                fontSize: 11,
-                color: Colors.amber.shade900,
-                height: 1.35,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SessionSelectorCard extends StatelessWidget {
-  const _SessionSelectorCard({
-    required this.sessions,
-    required this.selectedSessionId,
-    required this.onSelected,
-  });
-
-  final List<MonitoringSession> sessions;
-  final String selectedSessionId;
-  final ValueChanged<String?> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE0E9E8)),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.history,
-            size: 20,
-            color: Theme.of(context).colorScheme.primary,
-          ),
-          const SizedBox(width: 12),
-          Text(
-            'Session:',
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: selectedSessionId,
-                isExpanded: true,
-                icon: const Icon(Icons.arrow_drop_down),
-                items: sessions.map((session) {
-                  final start = session.startTime.toLocal();
-                  final date =
-                      '${start.day.toString().padLeft(2, '0')}/${start.month.toString().padLeft(2, '0')} ${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')}';
-                  final dur = session.duration;
-                  final durStr = '${dur.inMinutes}m ${(dur.inSeconds % 60)}s';
-
-                  return DropdownMenuItem<String>(
-                    value: session.id,
-                    child: Text(
-                      '$date ($durStr · ${session.movementCount} mov)',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w500,
-                          ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  );
-                }).toList(),
-                onChanged: onSelected,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DummyRepository implements MonitoringSessionRepository {
-  @override
-  void addListener(VoidCallback listener) {}
-
-  @override
-  void removeListener(VoidCallback listener) {}
-
-  @override
-  Future<void> deleteSession(String id) async {}
-
-  @override
-  Future<MonitoringSession?> getSessionById(String id) async => null;
-
-  @override
-  Future<List<MonitoringSession>> getSessions() async => const [];
-
-  @override
-  Future<List<SensorReading>> getSensorReadings(String sessionId) async => const [];
-
-  @override
-  Future<void> saveSensorReadings(String sessionId, List<SensorReading> readings) async {}
-
-  @override
-  Future<void> saveSession(MonitoringSession session, {List<SensorReading>? readings}) async {}
 }

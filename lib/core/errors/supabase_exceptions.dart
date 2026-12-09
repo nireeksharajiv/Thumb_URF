@@ -45,3 +45,10 @@ class SupabaseRepositoryException extends SupabaseException {
     return super.toString();
   }
 }
+
+/// Thrown when a cloud session's readings are known to be incomplete (an
+/// upload that did not finish, or a stored count that does not match). The
+/// partial data is never presented as a complete recording.
+class SupabaseIncompleteDataException extends SupabaseRepositoryException {
+  const SupabaseIncompleteDataException(super.message, {super.technicalDetails});
+}

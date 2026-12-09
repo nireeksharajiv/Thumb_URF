@@ -1,11 +1,14 @@
 import 'package:flutter/foundation.dart';
 
 import '../../../../core/services/movement_detection_config.dart';
+import '../../../../core/services/movement_detection_service.dart';
 
 /// Configurable parameters for research-grade biomechanical exposure analysis.
 ///
 /// Contains explicit parameters with neutral research defaults.
-/// Does NOT contain clinical, medical, or diagnostic thresholds.
+/// Does NOT contain clinical, medical, or diagnostic thresholds. All
+/// movement-detection values are provisional research parameters (see
+/// [MovementDetectionConfig]).
 @immutable
 class BiomechanicalAnalysisConfig {
   const BiomechanicalAnalysisConfig({
@@ -13,22 +16,43 @@ class BiomechanicalAnalysisConfig {
     this.angularVelocityThreshold = 30.0,
     this.ipAngleChangeDeg = MovementDetectionConfig.ipAngleChangeDeg,
     this.mcpAngleChangeDeg = MovementDetectionConfig.mcpAngleChangeDeg,
+    this.ipAngleRateDegPerSec,
+    this.mcpAngleRateDegPerSec,
+    this.movementAngularVelocityDegPerSec =
+        MovementDetectionConfig.angularVelocityDegPerSec,
     this.motionMagnitudeG = MovementDetectionConfig.motionMagnitudeG,
     this.minimumMovementDuration = MovementDetectionConfig.minimumMovementDuration,
     this.movementEndDebounce = MovementDetectionConfig.movementEndDebounce,
+    this.maxReadingGap = MovementDetectionConfig.maxReadingGap,
   });
 
   /// Configurable force exposure threshold in Newtons (N).
   final double forceThreshold;
 
-  /// Configurable angular velocity threshold in degrees per second (°/s).
+  /// Angular velocity *exposure* threshold (°/s) used for exceedance metrics.
+  /// This is separate from [movementAngularVelocityDegPerSec], which only
+  /// confirms movement events.
   final double angularVelocityThreshold;
 
-  /// Flex sensor angular delta threshold for IP joint flex signal.
+  /// Legacy per-sample IP threshold (degrees per
+  /// [MovementDetectionConfig.legacySampleInterval]). Used to derive the
+  /// angle-change rate when [ipAngleRateDegPerSec] is not set.
   final double ipAngleChangeDeg;
 
-  /// Flex sensor angular delta threshold for MCP joint flex signal.
+  /// Legacy per-sample MCP threshold; see [ipAngleChangeDeg].
   final double mcpAngleChangeDeg;
+
+  /// Explicit IP angle-change-rate threshold (°/s); overrides
+  /// [ipAngleChangeDeg] when set.
+  final double? ipAngleRateDegPerSec;
+
+  /// Explicit MCP angle-change-rate threshold (°/s); overrides
+  /// [mcpAngleChangeDeg] when set.
+  final double? mcpAngleRateDegPerSec;
+
+  /// IMU angular velocity (°/s) that confirms a movement event. Same default
+  /// as live monitoring so live and saved-session counts agree.
+  final double movementAngularVelocityDegPerSec;
 
   /// Accelerometer motion magnitude threshold in g.
   final double motionMagnitudeG;
@@ -39,29 +63,75 @@ class BiomechanicalAnalysisConfig {
   /// Inactivity period before finalizing an active movement event.
   final Duration movementEndDebounce;
 
-  Map<String, Object> toJson() => {
-        'forceThreshold': forceThreshold,
-        'angularVelocityThreshold': angularVelocityThreshold,
-        'ipAngleChangeDeg': ipAngleChangeDeg,
-        'mcpAngleChangeDeg': mcpAngleChangeDeg,
-        'motionMagnitudeG': motionMagnitudeG,
-        'minimumMovementDurationMs': minimumMovementDuration.inMilliseconds,
-        'movementEndDebounceMs': movementEndDebounce.inMilliseconds,
-      };
+  /// Largest interval between consecutive readings that is integrated or
+  /// used for angle-change rates. Longer intervals are reported as data gaps
+  /// and contribute no exposure. Default 500 ms.
+  final Duration maxReadingGap;
+
+  /// Effective IP angle-change-rate threshold in °/s.
+  double get effectiveIpAngleRate =>
+      ipAngleRateDegPerSec ??
+      MovementDetectionService.legacyDegreesToRate(ipAngleChangeDeg);
+
+  /// Effective MCP angle-change-rate threshold in °/s.
+  double get effectiveMcpAngleRate =>
+      mcpAngleRateDegPerSec ??
+      MovementDetectionService.legacyDegreesToRate(mcpAngleChangeDeg);
+
+  /// Creates the shared movement detector configured with these parameters.
+  MovementDetectionService createMovementDetector() => MovementDetectionService(
+        ipAngleRateDegPerSec: effectiveIpAngleRate,
+        mcpAngleRateDegPerSec: effectiveMcpAngleRate,
+        angularVelocityDegPerSec: movementAngularVelocityDegPerSec,
+        motionMagnitudeG: motionMagnitudeG,
+        minimumMovementDuration: minimumMovementDuration,
+        movementEndDebounce: movementEndDebounce,
+        maxReadingGap: maxReadingGap,
+      );
+
+  Map<String, Object> toJson() {
+    final map = <String, Object>{
+      'forceThreshold': forceThreshold,
+      'angularVelocityThreshold': angularVelocityThreshold,
+      'ipAngleChangeDeg': ipAngleChangeDeg,
+      'mcpAngleChangeDeg': mcpAngleChangeDeg,
+      'movementAngularVelocityDegPerSec': movementAngularVelocityDegPerSec,
+      'motionMagnitudeG': motionMagnitudeG,
+      'minimumMovementDurationMs': minimumMovementDuration.inMilliseconds,
+      'movementEndDebounceMs': movementEndDebounce.inMilliseconds,
+      'maxReadingGapMs': maxReadingGap.inMilliseconds,
+    };
+    if (ipAngleRateDegPerSec != null) {
+      map['ipAngleRateDegPerSec'] = ipAngleRateDegPerSec!;
+    }
+    if (mcpAngleRateDegPerSec != null) {
+      map['mcpAngleRateDegPerSec'] = mcpAngleRateDegPerSec!;
+    }
+    return map;
+  }
 
   factory BiomechanicalAnalysisConfig.fromJson(Map<String, Object?> json) {
+    Duration? ms(String key) {
+      final v = json[key];
+      return v is num ? Duration(milliseconds: v.toInt()) : null;
+    }
+
     return BiomechanicalAnalysisConfig(
       forceThreshold: (json['forceThreshold'] as num?)?.toDouble() ?? 2.0,
       angularVelocityThreshold: (json['angularVelocityThreshold'] as num?)?.toDouble() ?? 30.0,
       ipAngleChangeDeg: (json['ipAngleChangeDeg'] as num?)?.toDouble() ?? MovementDetectionConfig.ipAngleChangeDeg,
       mcpAngleChangeDeg: (json['mcpAngleChangeDeg'] as num?)?.toDouble() ?? MovementDetectionConfig.mcpAngleChangeDeg,
+      ipAngleRateDegPerSec: (json['ipAngleRateDegPerSec'] as num?)?.toDouble(),
+      mcpAngleRateDegPerSec: (json['mcpAngleRateDegPerSec'] as num?)?.toDouble(),
+      movementAngularVelocityDegPerSec:
+          (json['movementAngularVelocityDegPerSec'] as num?)?.toDouble() ??
+              MovementDetectionConfig.angularVelocityDegPerSec,
       motionMagnitudeG: (json['motionMagnitudeG'] as num?)?.toDouble() ?? MovementDetectionConfig.motionMagnitudeG,
-      minimumMovementDuration: json['minimumMovementDurationMs'] != null
-          ? Duration(milliseconds: (json['minimumMovementDurationMs'] as num).toInt())
-          : MovementDetectionConfig.minimumMovementDuration,
-      movementEndDebounce: json['movementEndDebounceMs'] != null
-          ? Duration(milliseconds: (json['movementEndDebounceMs'] as num).toInt())
-          : MovementDetectionConfig.movementEndDebounce,
+      minimumMovementDuration:
+          ms('minimumMovementDurationMs') ?? MovementDetectionConfig.minimumMovementDuration,
+      movementEndDebounce:
+          ms('movementEndDebounceMs') ?? MovementDetectionConfig.movementEndDebounce,
+      maxReadingGap: ms('maxReadingGapMs') ?? MovementDetectionConfig.maxReadingGap,
     );
   }
 
@@ -74,9 +144,13 @@ class BiomechanicalAnalysisConfig {
           angularVelocityThreshold == other.angularVelocityThreshold &&
           ipAngleChangeDeg == other.ipAngleChangeDeg &&
           mcpAngleChangeDeg == other.mcpAngleChangeDeg &&
+          ipAngleRateDegPerSec == other.ipAngleRateDegPerSec &&
+          mcpAngleRateDegPerSec == other.mcpAngleRateDegPerSec &&
+          movementAngularVelocityDegPerSec == other.movementAngularVelocityDegPerSec &&
           motionMagnitudeG == other.motionMagnitudeG &&
           minimumMovementDuration == other.minimumMovementDuration &&
-          movementEndDebounce == other.movementEndDebounce;
+          movementEndDebounce == other.movementEndDebounce &&
+          maxReadingGap == other.maxReadingGap;
 
   @override
   int get hashCode => Object.hash(
@@ -84,9 +158,13 @@ class BiomechanicalAnalysisConfig {
         angularVelocityThreshold,
         ipAngleChangeDeg,
         mcpAngleChangeDeg,
+        ipAngleRateDegPerSec,
+        mcpAngleRateDegPerSec,
+        movementAngularVelocityDegPerSec,
         motionMagnitudeG,
         minimumMovementDuration,
         movementEndDebounce,
+        maxReadingGap,
       );
 }
 
@@ -175,6 +253,12 @@ class BiomechanicalAnalysis {
     required this.angularVelocityThresholdExceedanceDuration,
     required this.angularVelocityThresholdExceedancePercentage,
     required this.angularVelocitySampleExceedancePercentage,
+    // 5. Data coverage (Milestone 5.0)
+    this.activeDuration,
+    this.observedDuration = Duration.zero,
+    this.pausedDuration = Duration.zero,
+    this.excludedGapCount = 0,
+    this.excludedGapDuration = Duration.zero,
   });
 
   /// Factory constructor for empty/zero-data sessions.
@@ -267,6 +351,44 @@ class BiomechanicalAnalysis {
   final double angularVelocityThresholdExceedancePercentage;
   final double angularVelocitySampleExceedancePercentage;
 
+  // 5. Data coverage
+
+  /// Monitoring time excluding pauses, or null when not computed (in which
+  /// case [effectiveActiveDuration] falls back to the wall-clock [duration]).
+  final Duration? activeDuration;
+
+  /// Total time covered by valid reading intervals (positive, not longer
+  /// than the configured maximum gap and not overlapping a pause). Exposure
+  /// integrals and time percentages are computed over this time only.
+  final Duration observedDuration;
+
+  /// Total paused time inside the session.
+  final Duration pausedDuration;
+
+  /// Number of reading intervals longer than the maximum gap (outside
+  /// pauses). They are reported here and never integrated or interpolated.
+  final int excludedGapCount;
+
+  /// Total time of the excluded gaps.
+  final Duration excludedGapDuration;
+
+  /// Wall-clock span of the session (start to end, including pauses).
+  Duration get wallClockDuration => duration;
+
+  Duration get effectiveActiveDuration => activeDuration ?? duration;
+
+  /// Share of active monitoring time covered by valid readings, or null when
+  /// no readings or no active time exist.
+  double? get dataCoveragePercentage {
+    final activeMs = effectiveActiveDuration.inMicroseconds;
+    if (!hasReadings || activeMs <= 0) return null;
+    final pct = observedDuration.inMicroseconds / activeMs * 100.0;
+    return pct > 100.0 ? 100.0 : pct;
+  }
+
+  /// True when reading-derived metrics (excursions, peaks, exposures,
+  /// angular changes) are available. When false those fields hold 0 as a
+  /// placeholder and must be shown as unavailable, not as measured zeros.
   bool get hasReadings => sampleCount > 0;
 
   Map<String, Object> toJson() => {
@@ -304,6 +426,11 @@ class BiomechanicalAnalysis {
             angularVelocityThresholdExceedancePercentage,
         'angularVelocitySampleExceedancePercentage':
             angularVelocitySampleExceedancePercentage,
+        if (activeDuration != null) 'activeDurationMs': activeDuration!.inMilliseconds,
+        'observedDurationMs': observedDuration.inMilliseconds,
+        'pausedDurationMs': pausedDuration.inMilliseconds,
+        'excludedGapCount': excludedGapCount,
+        'excludedGapDurationMs': excludedGapDuration.inMilliseconds,
       };
 
   factory BiomechanicalAnalysis.fromJson(Map<String, Object?> json) {
@@ -366,6 +493,16 @@ class BiomechanicalAnalysis {
           (json['angularVelocityThresholdExceedancePercentage'] as num?)?.toDouble() ?? 0.0,
       angularVelocitySampleExceedancePercentage:
           (json['angularVelocitySampleExceedancePercentage'] as num?)?.toDouble() ?? 0.0,
+      activeDuration: json['activeDurationMs'] is num
+          ? Duration(milliseconds: (json['activeDurationMs'] as num).toInt())
+          : null,
+      observedDuration:
+          Duration(milliseconds: (json['observedDurationMs'] as num?)?.toInt() ?? 0),
+      pausedDuration:
+          Duration(milliseconds: (json['pausedDurationMs'] as num?)?.toInt() ?? 0),
+      excludedGapCount: (json['excludedGapCount'] as num?)?.toInt() ?? 0,
+      excludedGapDuration:
+          Duration(milliseconds: (json['excludedGapDurationMs'] as num?)?.toInt() ?? 0),
     );
   }
 
@@ -415,7 +552,12 @@ class BiomechanicalAnalysis {
           (angularVelocitySampleExceedancePercentage -
                       other.angularVelocitySampleExceedancePercentage)
                   .abs() <
-              1e-6;
+              1e-6 &&
+          activeDuration == other.activeDuration &&
+          observedDuration == other.observedDuration &&
+          pausedDuration == other.pausedDuration &&
+          excludedGapCount == other.excludedGapCount &&
+          excludedGapDuration == other.excludedGapDuration;
 
   @override
   int get hashCode => Object.hash(

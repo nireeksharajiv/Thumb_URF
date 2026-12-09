@@ -1,69 +1,111 @@
 import '../models/sensor_reading.dart';
 import 'movement_detection_config.dart';
 
+/// A completed, counted movement event (timestamps of the first and last
+/// active readings).
+class DetectedMovement {
+  const DetectedMovement(this.start, this.end);
+
+  final DateTime start;
+  final DateTime end;
+
+  Duration get duration => end.difference(start);
+}
+
 /// Analyses a stream of [SensorReading]s and identifies repetitive thumb
 /// movement events.
 ///
-/// ## Detection logic
-/// A reading is classified as *active* when **both** of the following
-/// conditions hold simultaneously:
+/// This is the single movement detector used by both live monitoring and
+/// saved-session analytics, so live counts and analysis counts agree.
 ///
-/// 1. The flex-sensor signal crosses a threshold:
-///    `|ΔipAngle| >= ipAngleChangeDeg`
-///    OR `|ΔmcpAngle| >= mcpAngleChangeDeg`
+/// ## Detection logic
+/// For each pair of consecutive readings separated by `dt` (with
+/// `0 < dt <= maxReadingGap`), the later reading is *active* when **both**:
+///
+/// 1. The flex-sensor rate crosses a threshold:
+///    `|ΔipAngle| / dt >= ipAngleRateDegPerSec`
+///    OR `|ΔmcpAngle| / dt >= mcpAngleRateDegPerSec`
 ///
 /// 2. The IMU signal confirms motion:
 ///    `|angularVelocity| >= angularVelocityDegPerSec`
 ///    OR `motionMagnitude >= motionMagnitudeG`
 ///
-/// Requiring both sensors to agree reduces false positives from single-sensor
-/// noise.
+/// Using rates (not per-sample deltas) makes detection independent of the
+/// sampling rate.
+///
+/// ## Gaps, pauses and ordering
+/// - A reading with `dt <= 0` (duplicate or out-of-order) is ignored.
+/// - A gap larger than `maxReadingGap` closes any open event at its last
+///   active reading and restarts from the new reading as a fresh baseline;
+///   no movement is inferred across the gap.
+/// - [markStopped] (called on pause and stop) does the same.
 ///
 /// ## Event lifecycle
 /// - Movement **starts** on the first active reading after a resting period.
-/// - The event stays open while active readings continue arriving.
-/// - Movement **ends** once no active reading arrives for
-///   [MovementDetectionConfig.movementEndDebounce] (timestamp-based — no
-///   wall-clock timers).
-/// - The completed event increments [movementCount] only if its measured
-///   duration meets [MovementDetectionConfig.minimumMovementDuration].
+/// - Movement **ends** once no active reading arrives for `movementEndDebounce`
+///   (timestamp-based — no wall-clock timers).
+/// - A completed event is counted only if it lasts at least
+///   `minimumMovementDuration`.
 ///
-/// ## Testability
-/// All timing is computed from [SensorReading.timestamp] values, not
-/// wall-clock time, so tests can supply deterministic hand-crafted timestamps.
+/// All thresholds are provisional research parameters (see
+/// [MovementDetectionConfig]); none is clinically validated.
 ///
 /// **This is a biomechanical movement detector — not a medical diagnostic
 /// instrument.**
 class MovementDetectionService {
+  /// Creates a detector.
+  ///
+  /// Flex thresholds may be given as rates ([ipAngleRateDegPerSec],
+  /// [mcpAngleRateDegPerSec]) or, for backward compatibility, as legacy
+  /// per-sample degrees ([ipAngleChangeDeg], [mcpAngleChangeDeg]), which are
+  /// converted to rates using [MovementDetectionConfig.legacySampleInterval].
+  /// A rate takes precedence when both are given.
   MovementDetectionService({
+    double? ipAngleRateDegPerSec,
+    double? mcpAngleRateDegPerSec,
     double? ipAngleChangeDeg,
     double? mcpAngleChangeDeg,
     double? angularVelocityDegPerSec,
     double? motionMagnitudeG,
     Duration? minimumMovementDuration,
     Duration? movementEndDebounce,
-  }) : _ipAngle = ipAngleChangeDeg ?? MovementDetectionConfig.ipAngleChangeDeg,
-       _mcpAngle =
-           mcpAngleChangeDeg ?? MovementDetectionConfig.mcpAngleChangeDeg,
-       _angularVelocity =
+    Duration? maxReadingGap,
+  }) : ipRateThreshold =
+           ipAngleRateDegPerSec ??
+           (ipAngleChangeDeg != null
+               ? legacyDegreesToRate(ipAngleChangeDeg)
+               : MovementDetectionConfig.ipAngleRateDegPerSec),
+       mcpRateThreshold =
+           mcpAngleRateDegPerSec ??
+           (mcpAngleChangeDeg != null
+               ? legacyDegreesToRate(mcpAngleChangeDeg)
+               : MovementDetectionConfig.mcpAngleRateDegPerSec),
+       angularVelocityThreshold =
            angularVelocityDegPerSec ??
            MovementDetectionConfig.angularVelocityDegPerSec,
-       _motionMagnitude =
+       motionMagnitudeThreshold =
            motionMagnitudeG ?? MovementDetectionConfig.motionMagnitudeG,
-       _minDuration =
+       minimumDuration =
            minimumMovementDuration ??
            MovementDetectionConfig.minimumMovementDuration,
-       _debounce =
-           movementEndDebounce ?? MovementDetectionConfig.movementEndDebounce;
+       debounce =
+           movementEndDebounce ?? MovementDetectionConfig.movementEndDebounce,
+       maxGap = maxReadingGap ?? MovementDetectionConfig.maxReadingGap;
 
-  // ── Effective thresholds (set at construction, defaults from config) ──────
+  /// Converts a legacy per-sample threshold (degrees per reading) to °/s.
+  static double legacyDegreesToRate(double degrees) =>
+      degrees /
+      (MovementDetectionConfig.legacySampleInterval.inMicroseconds / 1e6);
 
-  final double _ipAngle;
-  final double _mcpAngle;
-  final double _angularVelocity;
-  final double _motionMagnitude;
-  final Duration _minDuration;
-  final Duration _debounce;
+  // ── Effective thresholds ──────────────────────────────────────────────────
+
+  final double ipRateThreshold;
+  final double mcpRateThreshold;
+  final double angularVelocityThreshold;
+  final double motionMagnitudeThreshold;
+  final Duration minimumDuration;
+  final Duration debounce;
+  final Duration maxGap;
 
   // ── Internal state ───────────────────────────────────────────────────────
 
@@ -74,6 +116,7 @@ class MovementDetectionService {
   int _movementCount = 0;
   DateTime? _sessionStart;
   DateTime? _latestTimestamp;
+  final List<DetectedMovement> _events = [];
 
   // ── Public interface ─────────────────────────────────────────────────────
 
@@ -82,6 +125,9 @@ class MovementDetectionService {
 
   /// Total completed movement events since [reset] was last called.
   int get movementCount => _movementCount;
+
+  /// Completed, counted movement events in chronological order.
+  List<DetectedMovement> get completedMovements => List.unmodifiable(_events);
 
   /// Duration of the ongoing movement event, or [Duration.zero] when resting.
   ///
@@ -93,7 +139,10 @@ class MovementDetectionService {
     return _lastActiveTimestamp!.difference(_movementStart!);
   }
 
-  /// Observed movement frequency since [reset], in movements per minute.
+  /// Movement frequency over the span of reading timestamps since [reset],
+  /// in movements per minute. Callers that know about pauses should divide
+  /// [movementCount] by active time instead (as the monitoring controller
+  /// and the analysis service do).
   double get movementsPerMinute {
     final start = _sessionStart;
     final latest = _latestTimestamp;
@@ -115,34 +164,46 @@ class MovementDetectionService {
     _movementCount = 0;
     _sessionStart = null;
     _latestTimestamp = null;
+    _events.clear();
   }
 
-  /// Closes any open movement event without waiting for the debounce period.
-  ///
-  /// Call when monitoring is paused or stopped so that an in-progress
-  /// movement is correctly finalised rather than left open indefinitely.
+  /// Closes any open movement event without waiting for the debounce period
+  /// and forgets the previous reading, so no angle change is inferred across
+  /// the stop/pause boundary.
   void markStopped() {
     if (_isMoving) {
       _closeMovementEvent(_lastActiveTimestamp);
     }
+    _previousReading = null;
   }
 
   /// Processes one [SensorReading] from the sensor data source.
-  ///
-  /// Readings must arrive in chronological order.
   void processReading(SensorReading reading) {
-    _latestTimestamp = reading.timestamp;
-    _sessionStart ??= reading.timestamp;
-
     final prev = _previousReading;
-    _previousReading = reading;
-
-    if (prev == null) {
-      // Need at least two readings to compute angle deltas.
+    if (prev != null && !reading.timestamp.isAfter(prev.timestamp)) {
+      // Duplicate or out-of-order reading: no valid interval.
       return;
     }
 
-    final active = _isReadingActive(reading, prev);
+    _sessionStart ??= reading.timestamp;
+    _latestTimestamp = reading.timestamp;
+
+    if (prev == null) {
+      // Need at least two readings to compute an angle-change rate.
+      _previousReading = reading;
+      return;
+    }
+
+    final dt = reading.timestamp.difference(prev.timestamp);
+    if (dt > maxGap) {
+      // Data gap: close at the last active reading, start a fresh baseline.
+      markStopped();
+      _previousReading = reading;
+      return;
+    }
+    _previousReading = reading;
+
+    final active = _isReadingActive(reading, prev, dt);
 
     if (active) {
       _lastActiveTimestamp = reading.timestamp;
@@ -153,7 +214,7 @@ class MovementDetectionService {
     } else if (_isMoving) {
       // Debounce: close the event only after sustained inactivity.
       final sinceActive = reading.timestamp.difference(_lastActiveTimestamp!);
-      if (sinceActive >= _debounce) {
+      if (sinceActive >= debounce) {
         _closeMovementEvent(_lastActiveTimestamp);
       }
     }
@@ -161,15 +222,22 @@ class MovementDetectionService {
 
   // ── Private helpers ───────────────────────────────────────────────────────
 
-  bool _isReadingActive(SensorReading reading, SensorReading previous) {
-    final deltaIp = (reading.ipAngle - previous.ipAngle).abs();
-    final deltaMcp = (reading.mcpAngle - previous.mcpAngle).abs();
+  bool _isReadingActive(
+    SensorReading reading,
+    SensorReading previous,
+    Duration dt,
+  ) {
+    final seconds = dt.inMicroseconds / 1e6;
+    final ipRate = (reading.ipAngle - previous.ipAngle).abs() / seconds;
+    final mcpRate = (reading.mcpAngle - previous.mcpAngle).abs() / seconds;
+    // Small tolerance so exact threshold values are not lost to rounding.
+    const eps = 1e-9;
     final flexSignal =
-        deltaIp >= _ipAngle || deltaMcp >= _mcpAngle;
+        ipRate + eps >= ipRateThreshold || mcpRate + eps >= mcpRateThreshold;
 
     final imuSignal =
-        reading.angularVelocity.abs() >= _angularVelocity ||
-        reading.motionMagnitude >= _motionMagnitude;
+        reading.angularVelocity.abs() >= angularVelocityThreshold ||
+        reading.motionMagnitude >= motionMagnitudeThreshold;
 
     return flexSignal && imuSignal;
   }
@@ -178,8 +246,9 @@ class MovementDetectionService {
     final start = _movementStart;
     final end = endTimestamp;
     if (start != null && end != null) {
-      if (end.difference(start) >= _minDuration) {
+      if (end.difference(start) >= minimumDuration) {
         _movementCount++;
+        _events.add(DetectedMovement(start, end));
       }
     }
     _isMoving = false;

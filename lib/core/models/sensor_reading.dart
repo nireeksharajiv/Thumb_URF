@@ -12,6 +12,13 @@ class SensorReading {
     _validateNonNegative('mcpAngle', mcpAngle);
     _validateNonNegative('force', force);
     _validateNonNegative('motionMagnitude', motionMagnitude);
+    if (!angularVelocity.isFinite) {
+      throw ArgumentError.value(
+        angularVelocity,
+        'angularVelocity',
+        'Must be a finite value.',
+      );
+    }
   }
 
   final DateTime timestamp;

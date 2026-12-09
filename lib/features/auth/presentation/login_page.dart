@@ -242,7 +242,27 @@ class _LoginPageState extends State<LoginPage> {
                       ],
                     ),
 
-
+                    // Offline demo entry point
+                    if (widget.onDemoMode != null) ...[
+                      const SizedBox(height: 8),
+                      const Divider(),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        key: const Key('login_demo_button'),
+                        onPressed: _isLoading ? null : widget.onDemoMode,
+                        icon: const Icon(Icons.science_outlined),
+                        label: const Text('Continue in Demo Mode'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Uses simulated sensor data. Sessions are stored on this device only.',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
                   ],
                 ),
               ),

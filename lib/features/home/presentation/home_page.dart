@@ -5,8 +5,14 @@ import '../../../application/app_navigation_shell.dart';
 import '../../../core/constants/app_strings.dart';
 import '../../../core/models/monitoring_session.dart';
 import '../../../core/services/auth_repository.dart';
+import '../../../core/presentation/ble_status_presentation.dart';
 import '../../../core/services/monitoring_session_repository.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/formatters.dart';
+import '../../../core/widgets/app_ui.dart';
+import '../../../core/widgets/research_notice.dart';
 import '../../../services/ble/ble_sensor_service.dart';
+import '../../monitoring/application/monitoring_controller.dart';
 
 /// ThumbTrace command centre — the primary landing page after authentication.
 ///
@@ -19,13 +25,22 @@ class HomePage extends StatefulWidget {
     this.authRepository,
     this.repository,
     this.onNavigate,
+    this.onOpenSession,
     this.bleService,
+    this.controller,
   });
 
   final AuthRepository? authRepository;
   final MonitoringSessionRepository? repository;
   final ValueChanged<AppSection>? onNavigate;
+
+  /// Opens the details of a specific session (by id).
+  final ValueChanged<String>? onOpenSession;
   final BleSensorService? bleService;
+
+  /// Shared monitoring controller, used to show the current monitoring
+  /// status. Optional so Home can be shown on its own (e.g. in tests).
+  final MonitoringController? controller;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -33,6 +48,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   MonitoringSession? _latestSession;
+  List<MonitoringSession> _sessions = const [];
   bool _loadingSession = true;
   BleConnectionState _connectionState = BleConnectionState.disconnected;
   StreamSubscription<BleConnectionState>? _bleSub;
@@ -76,14 +92,17 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     try {
-      final sessions = await repo.getSessions();
+      // Copy: repositories may return an unmodifiable list.
+      final sessions = List.of(await repo.getSessions());
       if (!mounted) return;
       sessions.sort((a, b) => b.startTime.compareTo(a.startTime));
       setState(() {
+        _sessions = sessions;
         _latestSession = sessions.isNotEmpty ? sessions.first : null;
         _loadingSession = false;
       });
-    } catch (_) {
+    } catch (e) {
+      debugPrint('HomePage: failed to load latest session: $e');
       if (mounted) setState(() => _loadingSession = false);
     }
   }
@@ -118,51 +137,65 @@ class _HomePageState extends State<HomePage> {
 
   void _navigate(AppSection section) => widget.onNavigate?.call(section);
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
 
-    return SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _Header(displayName: _displayName, theme: theme),
-            const SizedBox(height: 24),
-            _DeviceStatusCard(
-              theme: theme,
-              connectionState: _connectionState,
-              onConnect: () => _navigate(AppSection.device),
-            ),
-            const SizedBox(height: 16),
-            _PrimaryCtaCard(
-              theme: theme,
-              onStartMonitoring: () => _navigate(AppSection.monitoring),
-            ),
-            const SizedBox(height: 24),
-            _LatestSessionSection(
-              theme: theme,
-              loading: _loadingSession,
-              session: _latestSession,
-              onViewSession: () => _navigate(AppSection.sessions),
-              onConnect: () => _navigate(AppSection.device),
-            ),
-            const SizedBox(height: 24),
-            _ResearchQuickAccess(
-              theme: theme,
-              onSessions: () => _navigate(AppSection.sessions),
-              onAnalytics: () => _navigate(AppSection.analytics),
-              onRecommendations: () => _navigate(AppSection.recommendations),
-            ),
-            const SizedBox(height: 28),
-            _ResearchNotice(theme: theme),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
+  void _openLatest(MonitoringSession session) {
+    final open = widget.onOpenSession;
+    if (open != null) {
+      open(session.id);
+    } else {
+      _navigate(AppSection.sessions);
+    }
   }
+
+  @override
+  Widget build(BuildContext context) => AppPageScroll(
+    storageKey: 'home_scroll',
+    children: [
+      _Header(displayName: _displayName),
+      AppSpacing.gapLg,
+      _DeviceStatusCard(
+        connectionState: _connectionState,
+        onConnect: () => _navigate(AppSection.device),
+      ),
+      AppSpacing.gapSm,
+      _MonitoringStatusCard(
+        controller: widget.controller,
+        onOpenMonitor: () => _navigate(AppSection.monitoring),
+      ),
+      AppSpacing.gapXl,
+      SectionHeader(
+        title: 'Latest Session',
+        actionLabel: 'All sessions',
+        actionKey: const Key('home_all_sessions_link'),
+        onAction: _latestSession == null
+            ? null
+            : () => _navigate(AppSection.sessions),
+      ),
+      _LatestSessionSection(
+        loading: _loadingSession,
+        session: _latestSession,
+        onViewSession: _openLatest,
+      ),
+      if (!_loadingSession && _sessions.isNotEmpty) ...[
+        AppSpacing.gapXl,
+        const SectionHeader(
+          title: 'Usage overview',
+          subtitle: 'Recorded sessions from the last 7 days',
+        ),
+        _UsageOverviewCard(sessions: _sessions),
+      ],
+      AppSpacing.gapXl,
+      const SectionHeader(title: 'Research'),
+      _ResearchQuickAccess(
+        onSessions: () => _navigate(AppSection.sessions),
+        onAnalytics: () => _navigate(AppSection.analytics),
+        onRecommendations: () => _navigate(AppSection.recommendations),
+        latestSession: _latestSession,
+      ),
+      AppSpacing.gapXl,
+      const ResearchNotice(),
+    ],
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -170,557 +203,635 @@ class _HomePageState extends State<HomePage> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _Header extends StatelessWidget {
-  const _Header({required this.displayName, required this.theme});
+  const _Header({required this.displayName});
   final String displayName;
-  final ThemeData theme;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        children: [
-          Container(
-            width: 6,
-            height: 32,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primary,
-              borderRadius: BorderRadius.circular(3),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                AppStrings.appName,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  color: theme.colorScheme.primary,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              Text(
-                AppStrings.tagline,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurface.withAlpha(160),
-                  letterSpacing: 0.2,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-      const SizedBox(height: 20),
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Hello, $displayName',
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-              color: theme.colorScheme.onSurface,
-            ),
-          ),
-        ],
-      ),
-    ],
-  );
-}
-
-class _DeviceStatusCard extends StatelessWidget {
-  const _DeviceStatusCard({
-    required this.theme,
-    required this.connectionState,
-    required this.onConnect,
-  });
-  final ThemeData theme;
-  final BleConnectionState connectionState;
-  final VoidCallback onConnect;
-
-  String _getStatusText() {
-    switch (connectionState) {
-      case BleConnectionState.connected: return 'Connected';
-      case BleConnectionState.scanning: return 'Scanning...';
-      case BleConnectionState.connecting: return 'Connecting...';
-      case BleConnectionState.disconnecting: return 'Disconnecting...';
-      case BleConnectionState.disconnected: return 'Not connected';
-    }
-  }
-
-  Color _getStatusColor(ColorScheme cs) {
-    if (connectionState == BleConnectionState.connected) return Colors.green;
-    if (connectionState == BleConnectionState.scanning || connectionState == BleConnectionState.connecting) return Colors.orange;
-    return cs.onSurface.withAlpha(100);
-  }
 
   @override
   Widget build(BuildContext context) {
-    final cs = theme.colorScheme;
-    final isConnected = connectionState == BleConnectionState.connected;
-    
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
           children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(
-                isConnected ? Icons.bluetooth_connected : Icons.watch_outlined,
-                color: isConnected ? Colors.green : cs.onSurface.withAlpha(140),
-                size: 22,
-              ),
+            const IconBadge(
+              icon: Icons.back_hand_outlined,
+              filled: true,
+              size: 40,
+              iconSize: 22,
             ),
-            const SizedBox(width: 14),
+            AppSpacing.gapSm,
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'ThumbTrace Glove',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
+                    AppStrings.appName,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.3,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: _getStatusColor(cs),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        _getStatusText(),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: cs.onSurface.withAlpha(140),
-                        ),
-                      ),
-                    ],
-                  ),
+                  Text(AppStrings.tagline, style: theme.textTheme.bodySmall),
                 ],
               ),
-            ),
-            FilledButton.tonal(
-              onPressed: onConnect,
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                textStyle: theme.textTheme.labelMedium,
-              ),
-              child: Text(isConnected ? 'View' : 'Connect'),
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _PrimaryCtaCard extends StatelessWidget {
-  const _PrimaryCtaCard({
-    required this.theme,
-    required this.onStartMonitoring,
-  });
-  final ThemeData theme;
-  final VoidCallback onStartMonitoring;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = theme.colorScheme;
-    return Card(
-      color: cs.primaryContainer,
-      child: InkWell(
-        onTap: onStartMonitoring,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-          child: Row(
-            children: [
-              Container(
-                width: 50,
-                height: 50,
-                decoration: BoxDecoration(
-                  color: cs.primary,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(
-                  Icons.play_arrow_rounded,
-                  color: cs.onPrimary,
-                  size: 30,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Start Monitoring',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: cs.onPrimaryContainer,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Begin a new monitoring session',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: cs.onPrimaryContainer.withAlpha(180),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.arrow_forward_ios_rounded,
-                size: 16,
-                color: cs.onPrimaryContainer.withAlpha(160),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _LatestSessionSection extends StatelessWidget {
-  const _LatestSessionSection({
-    required this.theme,
-    required this.loading,
-    required this.session,
-    required this.onViewSession,
-    required this.onConnect,
-  });
-  final ThemeData theme;
-  final bool loading;
-  final MonitoringSession? session;
-  final VoidCallback onViewSession;
-  final VoidCallback onConnect;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = theme.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
+        AppSpacing.gapLg,
+        Text('Hello, $displayName', style: theme.textTheme.headlineMedium),
+        const SizedBox(height: 4),
         Text(
-          'Latest Session',
-          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 10),
-        if (loading)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Center(
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: cs.primary,
-                  ),
-                ),
-              ),
-            ),
-          )
-        else if (session == null)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-              child: Column(
-                children: [
-                  Icon(
-                    Icons.history_outlined,
-                    size: 40,
-                    color: cs.onSurface.withAlpha(80),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'No monitoring sessions yet',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: cs.onSurface.withAlpha(160),
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Connect your ThumbTrace device and start\nyour first monitoring session.',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: cs.onSurface.withAlpha(120),
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-          )
-        else
-          _SessionSummaryCard(
-            theme: theme,
-            session: session!,
-            onView: onViewSession,
+          'Here is an overview of your thumb monitoring.',
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
+        ),
       ],
     );
   }
 }
 
-class _SessionSummaryCard extends StatelessWidget {
-  const _SessionSummaryCard({
-    required this.theme,
-    required this.session,
-    required this.onView,
+class _DeviceStatusCard extends StatelessWidget {
+  const _DeviceStatusCard({
+    required this.connectionState,
+    required this.onConnect,
   });
-  final ThemeData theme;
-  final MonitoringSession session;
-  final VoidCallback onView;
-
-  String _formatDate(DateTime dt) {
-    final months = [
-      'Jan','Feb','Mar','Apr','May','Jun',
-      'Jul','Aug','Sep','Oct','Nov','Dec',
-    ];
-    return '${months[dt.month - 1]} ${dt.day}, ${dt.year}  '
-        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-  }
-
-  String _formatDuration(DateTime start, DateTime end) {
-    final d = end.difference(start);
-    final m = d.inMinutes.toString().padLeft(2, '0');
-    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
+  final BleConnectionState connectionState;
+  final VoidCallback onConnect;
 
   @override
   Widget build(BuildContext context) {
-    final cs = theme.colorScheme;
-    final dur = _formatDuration(session.startTime, session.endTime);
-    final date = _formatDate(session.startTime.toLocal());
+    final theme = Theme.of(context);
+    final isConnected = connectionState == BleConnectionState.connected;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    return AppCard(
+      key: const Key('home_device_card'),
+      child: Row(
+        children: [
+          IconBadge(
+            icon: isConnected ? Icons.bluetooth_connected : Icons.bluetooth,
+            tone: isConnected ? AppTone.success : AppTone.neutral,
+          ),
+          AppSpacing.gapSm,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.schedule_outlined, size: 14, color: cs.onSurface.withAlpha(120)),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    date,
+                Text('ThumbTrace Glove', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 4),
+                StatusPill(
+                  label: connectionState.label,
+                  tone: connectionState.tone,
+                  showDot: true,
+                ),
+              ],
+            ),
+          ),
+          FilledButton.tonal(
+            key: const Key('home_device_button'),
+            onPressed: onConnect,
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(64, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+            ),
+            child: Text(isConnected ? 'View' : 'Connect'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Current monitoring state plus the primary "start" action.
+class _MonitoringStatusCard extends StatelessWidget {
+  const _MonitoringStatusCard({
+    required this.controller,
+    required this.onOpenMonitor,
+  });
+
+  final MonitoringController? controller;
+  final VoidCallback onOpenMonitor;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    if (c == null) return _build(context, null);
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) => _build(context, c),
+    );
+  }
+
+  Widget _build(BuildContext context, MonitoringController? c) {
+    final theme = Theme.of(context);
+    final running = c != null && c.status != MonitoringStatus.stopped;
+    final paused = c?.isPaused ?? false;
+    final simulated = c?.usesSimulatedData ?? true;
+    // The hero gradient is dark purple in both themes, so text is white.
+    const onPrimary = Colors.white;
+
+    final title = !running
+        ? 'Start Monitoring'
+        : paused
+            ? 'Monitoring paused'
+            : 'Monitoring in progress';
+    final subtitle = !running
+        ? 'Begin a new monitoring session'
+        : '${formatClock(c.elapsedDuration)} active · '
+            '${c.movementCount} movement event'
+            '${c.movementCount == 1 ? '' : 's'}';
+
+    return Container(
+      key: const Key('home_monitoring_card'),
+      decoration: BoxDecoration(
+        borderRadius: AppRadius.card,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: theme.brightness == Brightness.dark
+              ? const [Color(0xFF4B3FB0), Color(0xFF332A80)]
+              : const [AppColors.primary, Color(0xFF5546C8)],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primary.withAlpha(60),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: AppRadius.card,
+          onTap: onOpenMonitor,
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    _HeroPill(
+                      icon: running
+                          ? (paused ? Icons.pause : Icons.fiber_manual_record)
+                          : Icons.radio_button_unchecked,
+                      label: running ? (paused ? 'Paused' : 'Recording') : 'Idle',
+                    ),
+                    const SizedBox(width: 8),
+                    _HeroPill(
+                      icon: simulated ? Icons.science_outlined : Icons.sensors,
+                      label: simulated ? 'Simulated data' : 'Glove data',
+                    ),
+                  ],
+                ),
+                AppSpacing.gapMd,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              color: onPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: onPrimary.withAlpha(220),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Icon(
+                        running ? Icons.arrow_forward_rounded : Icons.play_arrow_rounded,
+                        color: AppColors.primary,
+                        size: 30,
+                      ),
+                    ),
+                  ],
+                ),
+                if (simulated) ...[
+                  AppSpacing.gapSm,
+                  Text(
+                    'Readings will be simulated by the app, not measured by the glove.',
                     style: theme.textTheme.bodySmall?.copyWith(
-                      color: cs.onSurface.withAlpha(140),
+                      color: onPrimary.withAlpha(210),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                _StatChip(theme: theme, label: 'Duration', value: dur),
-                const SizedBox(width: 8),
-                _StatChip(
-                  theme: theme,
-                  label: 'Movements',
-                  value: '${session.movementCount}',
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                onPressed: onView,
-                child: const Text('View Session'),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _StatChip extends StatelessWidget {
-  const _StatChip({required this.theme, required this.label, required this.value});
-  final ThemeData theme;
+class _HeroPill extends StatelessWidget {
+  const _HeroPill({required this.icon, required this.label});
+  final IconData icon;
   final String label;
-  final String value;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+    decoration: BoxDecoration(
+      color: Colors.white.withAlpha(38),
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 13, color: Colors.white),
+        const SizedBox(width: 5),
+        Text(
+          label,
+          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+            color: Colors.white,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _LatestSessionSection extends StatelessWidget {
+  const _LatestSessionSection({
+    required this.loading,
+    required this.session,
+    required this.onViewSession,
+  });
+  final bool loading;
+  final MonitoringSession? session;
+  final ValueChanged<MonitoringSession> onViewSession;
 
   @override
   Widget build(BuildContext context) {
-    final cs = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(10),
-      ),
+    final theme = Theme.of(context);
+    if (loading) {
+      return const AppCard(
+        padding: EdgeInsets.all(AppSpacing.lg),
+        child: Center(
+          child: SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      );
+    }
+    final s = session;
+    if (s == null) {
+      return AppCard(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg,
+          vertical: AppSpacing.xl,
+        ),
+        child: Column(
+          children: [
+            const IconBadge(icon: Icons.history_outlined, size: 52),
+            AppSpacing.gapSm,
+            Text(
+              'No monitoring sessions yet',
+              style: theme.textTheme.titleSmall,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Connect your ThumbTrace device and start\nyour first monitoring session.',
+              style: theme.textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      );
+    }
+    return _SessionSummaryCard(session: s, onView: () => onViewSession(s));
+  }
+}
+
+class _SessionSummaryCard extends StatelessWidget {
+  const _SessionSummaryCard({required this.session, required this.onView});
+  final MonitoringSession session;
+  final VoidCallback onView;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final start = session.startTime.toLocal();
+    final date = '${formatDate(start)}  ${formatTime(start)}';
+    final minutes = session.activeDuration.inMilliseconds / 60000;
+    final perMinute = minutes > 0 ? session.movementCount / minutes : null;
+
+    return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            value,
-            style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-              color: cs.primary,
-            ),
+          Row(
+            children: [
+              Icon(Icons.event_outlined, size: 16,
+                  color: theme.colorScheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Expanded(child: Text(date, style: theme.textTheme.bodySmall)),
+              SourceBadge(isSimulated: session.isSimulated),
+            ],
           ),
-          Text(
-            label,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: cs.onSurface.withAlpha(140),
-              fontSize: 11,
+          AppSpacing.gapSm,
+          Row(
+            children: [
+              Expanded(
+                child: MetricTile(
+                  label: 'Duration',
+                  value: formatClock(session.activeDuration),
+                  icon: Icons.timer_outlined,
+                ),
+              ),
+              AppSpacing.gapXs,
+              Expanded(
+                child: MetricTile(
+                  label: 'Movements',
+                  value: '${session.movementCount}',
+                  icon: Icons.repeat_rounded,
+                  tone: AppTone.accent,
+                ),
+              ),
+              AppSpacing.gapXs,
+              Expanded(
+                child: MetricTile(
+                  label: 'Per minute',
+                  value: perMinute == null ? '—' : perMinute.toStringAsFixed(1),
+                  icon: Icons.speed_outlined,
+                  tone: AppTone.warning,
+                ),
+              ),
+            ],
+          ),
+          AppSpacing.gapSm,
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              key: const Key('home_view_session_button'),
+              onPressed: onView,
+              child: const Text('View Session'),
             ),
           ),
         ],
       ),
     );
   }
+}
+
+/// Totals over the last 7 days, computed from the stored sessions only.
+class _UsageOverviewCard extends StatelessWidget {
+  const _UsageOverviewCard({required this.sessions});
+  final List<MonitoringSession> sessions;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cutoff = DateTime.now().subtract(const Duration(days: 7));
+    final recent =
+        sessions.where((s) => s.startTime.isAfter(cutoff)).toList();
+    final active = recent.fold<Duration>(
+      Duration.zero,
+      (sum, s) => sum + s.activeDuration,
+    );
+    final movements = recent.fold<int>(0, (sum, s) => sum + s.movementCount);
+    final demo = recent.where((s) => s.isSimulated).length;
+    final glove = recent.length - demo;
+
+    // Sessions per day for the last 7 days (oldest first).
+    final today = DateTime.now();
+    final days = List.generate(7, (i) {
+      final day = DateTime(today.year, today.month, today.day)
+          .subtract(Duration(days: 6 - i));
+      return recent.where((s) {
+        final t = s.startTime.toLocal();
+        return t.year == day.year && t.month == day.month && t.day == day.day;
+      }).length;
+    });
+    final maxDay = days.fold<int>(0, (m, v) => v > m ? v : m);
+
+    return AppCard(
+      key: const Key('home_usage_overview'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: MetricTile(
+                  label: 'Sessions',
+                  value: '${recent.length}',
+                  icon: Icons.history_rounded,
+                ),
+              ),
+              AppSpacing.gapXs,
+              Expanded(
+                child: MetricTile(
+                  label: 'Active time',
+                  value: formatDurationShort(active),
+                  icon: Icons.timer_outlined,
+                  tone: AppTone.accent,
+                ),
+              ),
+              AppSpacing.gapXs,
+              Expanded(
+                child: MetricTile(
+                  label: 'Movements',
+                  value: '$movements',
+                  icon: Icons.repeat_rounded,
+                  tone: AppTone.warning,
+                ),
+              ),
+            ],
+          ),
+          AppSpacing.gapMd,
+          SizedBox(
+            height: 56,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (var i = 0; i < 7; i++) ...[
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        Container(
+                          height: maxDay == 0
+                              ? 4
+                              : 4 + 30 * (days[i] / maxDay),
+                          decoration: BoxDecoration(
+                            color: days[i] == 0
+                                ? theme.colorScheme.surfaceContainerHighest
+                                : theme.colorScheme.primary,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _weekday(today.subtract(Duration(days: 6 - i))),
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (i < 6) const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+          AppSpacing.gapSm,
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (glove > 0)
+                StatusPill(
+                  label: '$glove glove session${glove == 1 ? '' : 's'}',
+                  tone: AppTone.accent,
+                  icon: Icons.sensors,
+                ),
+              if (demo > 0)
+                StatusPill(
+                  label: '$demo demo session${demo == 1 ? '' : 's'} (simulated)',
+                  tone: AppTone.warning,
+                  icon: Icons.science_outlined,
+                ),
+              if (recent.isEmpty)
+                Text(
+                  'No sessions recorded in the last 7 days.',
+                  style: theme.textTheme.bodySmall,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _weekday(DateTime d) =>
+      const ['M', 'T', 'W', 'T', 'F', 'S', 'S'][d.weekday - 1];
 }
 
 class _ResearchQuickAccess extends StatelessWidget {
   const _ResearchQuickAccess({
-    required this.theme,
     required this.onSessions,
     required this.onAnalytics,
     required this.onRecommendations,
+    required this.latestSession,
   });
-  final ThemeData theme;
   final VoidCallback onSessions;
   final VoidCallback onAnalytics;
   final VoidCallback onRecommendations;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        'Research',
-        style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-      ),
-      const SizedBox(height: 10),
-      Row(
-        children: [
-          Expanded(
-            child: _QuickCard(
-              theme: theme,
-              icon: Icons.timer_outlined,
-              label: 'Sessions',
-              onTap: onSessions,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _QuickCard(
-              theme: theme,
-              icon: Icons.insights_outlined,
-              label: 'Analytics',
-              onTap: onAnalytics,
-            ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 10),
-      _QuickCard(
-        theme: theme,
-        icon: Icons.lightbulb_outline,
-        label: 'Recommendations',
-        onTap: onRecommendations,
-        fullWidth: true,
-      ),
-    ],
-  );
-}
-
-class _QuickCard extends StatelessWidget {
-  const _QuickCard({
-    required this.theme,
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.fullWidth = false,
-  });
-  final ThemeData theme;
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final bool fullWidth;
+  final MonitoringSession? latestSession;
 
   @override
   Widget build(BuildContext context) {
-    final cs = theme.colorScheme;
-    return Card(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-          child: Row(
-            children: [
-              Icon(icon, size: 20, color: cs.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  label,
-                  style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
-                ),
+    final latest = latestSession;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _QuickCard(
+                key: const Key('home_quick_sessions'),
+                icon: Icons.history_rounded,
+                label: 'Sessions',
+                caption: 'History & sync',
+                onTap: onSessions,
               ),
-              Icon(
-                Icons.chevron_right,
-                size: 18,
-                color: cs.onSurface.withAlpha(120),
+            ),
+            AppSpacing.gapSm,
+            Expanded(
+              child: _QuickCard(
+                key: const Key('home_quick_analytics'),
+                icon: Icons.insights_rounded,
+                label: 'Analytics',
+                caption: 'Trends & exposure',
+                tone: AppTone.accent,
+                onTap: onAnalytics,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-      ),
+        AppSpacing.gapSm,
+        _QuickCard(
+          key: const Key('home_quick_recommendations'),
+          icon: Icons.lightbulb_outline,
+          label: 'Recommendations',
+          caption: latest == null
+              ? 'Research-based suggestions after your first session'
+              : 'Research-based suggestions for your session on '
+                  '${formatDate(latest.startTime.toLocal())}',
+          tone: AppTone.warning,
+          onTap: onRecommendations,
+        ),
+      ],
     );
   }
 }
 
-class _ResearchNotice extends StatelessWidget {
-  const _ResearchNotice({required this.theme});
-  final ThemeData theme;
+class _QuickCard extends StatelessWidget {
+  const _QuickCard({
+    required this.icon,
+    required this.label,
+    required this.caption,
+    required this.onTap,
+    this.tone = AppTone.primary,
+    super.key,
+  });
+  final IconData icon;
+  final String label;
+  final String caption;
+  final VoidCallback onTap;
+  final AppTone tone;
 
   @override
   Widget build(BuildContext context) {
-    final cs = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withAlpha(120),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: cs.outline.withAlpha(60)),
-      ),
+    final theme = Theme.of(context);
+    return AppCard(
+      onTap: onTap,
+      padding: const EdgeInsets.all(14),
       child: Row(
         children: [
-          Icon(Icons.info_outline, size: 14, color: cs.onSurface.withAlpha(120)),
-          const SizedBox(width: 8),
+          IconBadge(icon: icon, tone: tone, size: 38),
+          AppSpacing.gapSm,
           Expanded(
-            child: Text(
-              'Research prototype for biomechanical monitoring. Not a diagnostic tool.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cs.onSurface.withAlpha(140),
-                height: 1.4,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: theme.textTheme.titleSmall),
+                Text(
+                  caption,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
             ),
           ),
+          Icon(Icons.chevron_right, size: 20,
+              color: theme.colorScheme.onSurfaceVariant),
         ],
       ),
     );

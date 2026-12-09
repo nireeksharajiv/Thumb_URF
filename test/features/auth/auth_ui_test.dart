@@ -111,7 +111,29 @@ void main() {
       expect(find.byKey(const Key('login_password_field')), findsOneWidget);
       expect(find.byKey(const Key('login_submit_button')), findsOneWidget);
       expect(find.byKey(const Key('login_register_button')), findsOneWidget);
-      // Note: 'Continue in Demo Mode' button has been removed from LoginPage.
+      // Demo entry is only shown when a demo callback is supplied.
+      expect(find.byKey(const Key('login_demo_button')), findsNothing);
+    });
+
+    testWidgets('1b. Continue in Demo Mode invokes the demo callback', (tester) async {
+      var demoCalled = false;
+      await tester.pumpWidget(createTestWidget(
+        LoginPage(authRepository: mockAuth, onDemoMode: () => demoCalled = true),
+      ));
+
+      final demoButton = find.byKey(const Key('login_demo_button'));
+      expect(demoButton, findsOneWidget);
+      expect(find.text('Continue in Demo Mode'), findsOneWidget);
+      expect(
+        find.text('Uses simulated sensor data. Sessions are stored on this device only.'),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(demoButton);
+      await tester.tap(demoButton);
+      await tester.pump();
+
+      expect(demoCalled, isTrue);
     });
 
     testWidgets('2. Validates empty email and empty password', (tester) async {
@@ -353,6 +375,53 @@ void main() {
       // No Demo Mode language anywhere in the UI.
       expect(find.textContaining('Demo Mode'), findsNothing);
       expect(find.textContaining('DEMO MODE'), findsNothing);
+    });
+
+    testWidgets('16. Unauthenticated user can enter the app via Continue in Demo Mode',
+        (tester) async {
+      await tester.pumpWidget(
+        createTestWidget(AuthGate(authRepository: mockAuth, initialDemoMode: false)),
+      );
+      await tester.pump();
+
+      final demoButton = find.byKey(const Key('login_demo_button'));
+      expect(demoButton, findsOneWidget);
+      await tester.ensureVisible(demoButton);
+      await tester.tap(demoButton);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byKey(const Key('login_email_field')), findsNothing);
+      expect(find.byType(NavigationBar), findsOneWidget);
+    });
+
+    testWidgets('17. Demo user who taps Sign In can return via Demo Mode (no dead end)',
+        (tester) async {
+      await tester.pumpWidget(
+        createTestWidget(AuthGate(authRepository: mockAuth, initialDemoMode: true)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.tap(find.text('Settings'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Offline account shows "Sign In", which opens the LoginPage.
+      expect(find.text('Sign In'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('settings_sign_out_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('login_email_field')), findsOneWidget);
+
+      // Previously a dead end; the demo entry point now returns to the app.
+      final demoButton = find.byKey(const Key('login_demo_button'));
+      await tester.ensureVisible(demoButton);
+      await tester.tap(demoButton);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(NavigationBar), findsOneWidget);
     });
   });
 }

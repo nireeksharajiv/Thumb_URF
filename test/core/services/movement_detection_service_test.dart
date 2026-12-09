@@ -134,7 +134,10 @@ void main() {
     expect(d.movementCount, 1);
 
     // Event 2 — starts from the resting state after event 1 ended.
-    // prev = _rest(750) at ipAngle=20°, so flip:true gives 30° → delta=10 → active.
+    // prev = rest at ipAngle=20°, so flip:true gives 30° → delta=10 → active.
+    // Detection is rate-based (Milestone 5.0): a resting reading 100 ms before
+    // the event keeps the 10° step at 100 °/s, above the 50 °/s threshold.
+    d.processReading(_rest(900));
     d.processReading(_active(1000, flip: true)); // 30° → prev=20°(rest) → start=1000ms
     d.processReading(_active(1100, flip: false)); // 20° → delta=10 → lastActive=1100ms
     d.processReading(_active(1250, flip: true)); // 30° → delta=10 → lastActive=1250ms
@@ -189,7 +192,9 @@ void main() {
     d.processReading(_active(350, flip: true)); // lastActive=350
     d.processReading(_rest(750)); // close; 250ms >= 200ms → count=1
 
-    // Event 2: same structure, prev after close is _rest(750) at 20°.
+    // Event 2: same structure. Detection is rate-based (Milestone 5.0), so a
+    // resting reading 100 ms before the event keeps the 10° step at 100 °/s.
+    d.processReading(_rest(1100));
     d.processReading(_active(1200, flip: true)); // 30° → prev=20° → start=1200ms
     d.processReading(_active(1350, flip: false)); // 20° → delta=10 → lastActive=1350ms
     d.processReading(_active(1500, flip: true)); // 30° → delta=10 → lastActive=1500ms
